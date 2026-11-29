@@ -1,0 +1,1 @@
+{"name":"lufai-petty-cash","private":true,"type":"module","scripts":{"dev":"node scripts/preview.mjs","build":"node scripts/build.mjs"}}

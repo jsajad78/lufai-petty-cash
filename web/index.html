@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#241328">
+<title>تنخواه لوفای</title>
+<link rel="icon" type="image/png" href="/favicon.ico">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body>
+<main id="auth" class="auth-shell"><div class="auth-loading">در حال باز کردن تنخواه لوفای…</div></main>
+<div class="layout" hidden>
+  <aside class="sidebar">
+    <a href="#dashboard" class="brand" aria-label="تنخواه لوفای"><img class="brand-mark" src="/brand/official.webp" width="45" height="45" alt=""><span><b>لوفای</b><small>مدیریت تنخواه</small></span></a>
+    <nav id="nav" aria-label="بخش‌های تنخواه"></nav>
+    <div id="account" class="account"></div>
+  </aside>
+  <main class="main">
+    <header class="top"><div id="crumb">مدیریت تنخواه</div><div id="top-actions"></div></header>
+    <div class="content" id="view" aria-live="polite"><div class="loading">در حال دریافت اطلاعات تنخواه…</div></div>
+  </main>
+</div>
+<dialog id="dialog"><div id="dialog-body"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
