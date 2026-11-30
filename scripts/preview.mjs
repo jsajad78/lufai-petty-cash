@@ -5,12 +5,15 @@ import { localRuntime } from './local-runtime.mjs';
 
 const mode = '.preview';
 const env = await localRuntime(mode);
-await env.DB.prepare("INSERT OR IGNORE INTO members(email,name,actor_id,role) VALUES('owner@preview.invalid','حسابدار نمونه','preview-owner','owner')").bind().run();
 
 await import('./build.mjs');
 const { default: worker } = await import('../dist/server/index.js');
-const portPosition = process.argv.indexOf('--port');
-const port = portPosition < 0 ? Number(process.env.PORT || 3000) : Number(process.argv[portPosition + 1]);
+const arg = name => {
+  const position = process.argv.indexOf('--' + name);
+  return position < 0 ? null : process.argv[position + 1];
+};
+const port = Number(arg('port') ?? process.env.PORT ?? 3000);
+const host = arg('host') ?? process.env.HOST ?? '127.0.0.1';
 createServer(async (incoming, outgoing) => {
   try {
     const headers = new Headers(incoming.headers);
@@ -19,7 +22,7 @@ createServer(async (incoming, outgoing) => {
     headers.set('oai-authenticated-user-email', id + '@preview.invalid');
     headers.set('oai-authenticated-user-full-name', encodeURIComponent(id === 'owner' ? 'حسابدار نمونه' : id));
     headers.set('oai-authenticated-user-full-name-encoding', 'percent-encoded-utf-8');
-    const request = new Request('http://' + headers.get('host') + incoming.url, {
+    const request = new Request('http://' + (headers.get('host') || 'localhost') + incoming.url, {
       method: incoming.method, headers, ...(incoming.method === 'POST' ? { body: Readable.toWeb(incoming), duplex: 'half' } : {}),
     });
     const response = await worker.fetch(request, env);
@@ -31,4 +34,4 @@ createServer(async (incoming, outgoing) => {
     outgoing.end();
     console.error(error.message);
   }
-}).listen(port, '0.0.0.0', () => console.log('Petty cash preview listening on port ' + port));
+}).listen(port, host, () => console.log('Petty cash preview listening on http://' + host + ':' + port));

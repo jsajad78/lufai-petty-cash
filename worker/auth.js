@@ -123,6 +123,16 @@ async function register(request, env, data, person) {
   const record = await stmt(db, `INSERT OR IGNORE INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
     VALUES(?,?,?,?,?,?,?)`, address, person.actor, name, role, salt, passwordHash, now()).run();
   if (record.meta.changes !== 1) throw new ClientError('این حساب قبلاً ثبت‌نام کرده است. از صفحه ورود استفاده کنید.', 409);
+  // The first account on a fresh deployment becomes the owner; otherwise nobody
+  // could ever approve members or configure the app.
+  const owner = await stmt(db, `SELECT email FROM members WHERE role='owner' LIMIT 1`).first();
+  if (!owner) {
+    await db.batch([
+      stmt(db, `UPDATE app_credentials SET role='accountant' WHERE email=? AND actor_id=?`, address, person.actor),
+      stmt(db, `INSERT OR IGNORE INTO members(email,name,actor_id,role) VALUES(?,?,?,'owner')`, address, name, person.actor),
+    ]);
+    return openSession(request, db, person, 'accountant');
+  }
   return openSession(request, db, person, role);
 }
 

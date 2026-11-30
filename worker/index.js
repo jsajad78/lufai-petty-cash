@@ -15,11 +15,17 @@ const requireFinance = user => { if (!finance(user)) deny(); };
 const methods = new Set(['transfer', 'paper', 'cash', 'card']);
 
 async function fund(db, user, address) {
-  if (!address || address === user.email) return user.email;
-  requireFinance(user);
-  const selected = await stmt(db, `SELECT email FROM members WHERE email=? AND role IN ('owner','custodian')`, address).first();
-  if (!selected) missing();
-  return selected.email;
+  if (address && address !== user.email) {
+    requireFinance(user);
+    const selected = await stmt(db, `SELECT email FROM members WHERE email=? AND role IN ('owner','custodian')`, address).first();
+    if (!selected) missing();
+    return selected.email;
+  }
+  if (address || user.role === 'custodian') return user.email;
+  // An accountant or the owner has no petty cash of their own, so start on the
+  // first custodian instead of showing an empty fund under their own address.
+  const selected = await stmt(db, `SELECT email FROM members WHERE role='custodian' ORDER BY name,email LIMIT 1`).first();
+  return selected?.email ?? user.email;
 }
 
 async function state(db, user, address) {
@@ -91,7 +97,7 @@ function expenseView(row) {
 
 async function history(db, user, query) {
   const target = await fund(db, user, query.get('fund'));
-  const before = integer(query.get('before'), 'صفحه', 1, Number.MAX_SAFE_INTEGER);
+  const before = integer(query.get('before') ?? Number.MAX_SAFE_INTEGER, 'صفحه', 1, Number.MAX_SAFE_INTEGER);
   switch (query.get('kind')) {
     case 'expenses': return (await rows(stmt(db, `SELECT e.*,k.name AS category_name,c.status AS cover_status,
       json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,c.flagged_total AS cover_flagged_total,
@@ -581,6 +587,10 @@ function fail(error) {
   }
   if (message.includes('covers.voucher_no')) return json({ error: 'این شماره سند قبلاً استفاده شده است.' }, 409);
   if (message.includes('categories.name')) return json({ error: 'دسته‌ای با همین نام وجود دارد.' }, 409);
+  if (message.includes('covers_fund_number')) return json({ error: 'شماره روکش هم‌زمان توسط درخواست دیگری گرفته شد. صفحه را تازه کنید.' }, 409);
+  if (message.includes('members_one_owner')) return json({ error: 'یک مالک قبلاً برای این برنامه ثبت شده است.' }, 409);
+  if (message.includes('UNIQUE constraint failed')) return json({ error: 'این مقدار قبلاً ثبت شده است. صفحه را تازه کنید.' }, 409);
+  if (message.includes('CHECK constraint failed')) return json({ error: 'مقادیر واردشده با قواعد ثبت سازگار نیست. صفحه را تازه کنید.' }, 400);
   if (error instanceof SyntaxError) return json({ error: 'محتوای درخواست معتبر نیست.' }, 400);
   console.error(error.name, error.message);
   return json({ error: 'ذخیره یا دریافت اطلاعات موفق نبود. دوباره تلاش کنید.' }, 500);

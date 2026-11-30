@@ -1,0 +1,223 @@
+// End-to-end smoke test for the petty cash worker, run with `npm test`.
+// It builds the worker, boots the local SQLite/R2 runtime on a scratch folder,
+// and drives the real HTTP surface: bootstrap, membership, charges, expenses,
+// covers, approvals, Sepidar XLS and downloads.
+import { rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { localRuntime } from './local-runtime.mjs';
+
+await import('./build.mjs');
+const { default: worker } = await import('../dist/server/index.js');
+
+const mode = '.preview/smoke';
+await rm(mode, { recursive: true, force: true });
+const env = await localRuntime(mode);
+
+const password = 'smoke-test-pass-1234';
+const ownerEmail = 'owner@smoke.invalid';
+const custodianEmail = 'custodian@smoke.invalid';
+const accountantEmail = 'accountant@smoke.invalid';
+const persian = new Intl.DateTimeFormat('en-u-ca-persian', {
+  year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Tehran',
+});
+const parts = Object.fromEntries(persian.formatToParts(new Date()).map(part => [part.type, part.value]));
+const today = parts.year + '/' + parts.month + '/' + parts.day;
+
+let passed = 0;
+function check(condition, label) {
+  if (!condition) throw new Error('✗ ' + label);
+  passed++;
+  console.log('✓ ' + label);
+}
+
+function client(actor, address) {
+  let cookie = '';
+  return async (method, path, body) => {
+    const headers = {
+      'oai-authenticated-user-id': actor,
+      'oai-authenticated-user-email': address,
+      'oai-authenticated-user-full-name': encodeURIComponent('کاربر آزمایشی'),
+      'oai-authenticated-user-full-name-encoding': 'percent-encoded-utf-8',
+      origin: 'http://localhost',
+      'sec-fetch-site': 'same-origin',
+    };
+    if (cookie) headers.cookie = cookie;
+    let payload;
+    if (body instanceof FormData) payload = body;
+    else if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    const response = await worker.fetch(new Request('http://localhost' + path, { method, headers, body: payload }), env);
+    const set = response.headers.get('set-cookie');
+    if (set && !set.includes('Max-Age=0')) cookie = set.split(';')[0];
+    return response;
+  };
+}
+
+const json = async response => ({ status: response.status, body: await response.json().catch(() => null) });
+const pdf = text => new File([Buffer.from('%PDF-1.4\n' + text + '\n%%EOF')], 'doc.pdf', { type: 'application/pdf' });
+const register = (client, email, name, role) => client('POST', '/api/auth/register', { email, name, role, password, confirm: password });
+const login = (client, email) => client('POST', '/api/auth/login', { email, password });
+
+try {
+  const owner = client('smoke-owner', ownerEmail);
+  const context = await json(await owner('GET', '/api/auth/context'));
+  check(context.status === 200 && context.body.hasAccount === false, 'حساب تازه هنوز اعتبارنامه ندارد');
+
+  const firstOwner = await json(await register(owner, ownerEmail, 'مالک آزمایشی', 'accountant'));
+  check(firstOwner.status === 200 && firstOwner.body.status === 'signed-in', 'اولین ثبت‌نام به‌عنوان مالک وارد می‌شود');
+
+  let state = await json(await owner('GET', '/api/state'));
+  check(state.status === 200 && state.body.user.role === 'owner', 'اولین کاربر نقش مالک می‌گیرد');
+  check(state.body.target === ownerEmail && state.body.config.ceiling === 0, 'مالک بدون تنخواه‌دار روی حساب خودش شروع می‌کند');
+
+  const chart = await json(await owner('POST', '/api/catalog', [
+    { level: 'general', code: '10', name: 'دارایی‌ها', parent: '' },
+    { level: 'subsidiary', code: '1010', name: 'تنخواه', parent: '10' },
+    { level: 'detail', code: '1010001', name: 'تنخواه‌دار', parent: '' },
+    { level: 'general', code: '70', name: 'هزینه‌ها', parent: '' },
+    { level: 'subsidiary', code: '7010', name: 'ملزومات', parent: '70' },
+    { level: 'detail', code: '701001', name: 'ملزومات اداری', parent: '' },
+  ]));
+  check(chart.status === 200, 'فهرست کدهای سپیدار ذخیره می‌شود');
+
+  const settings = await json(await owner('POST', '/api/settings', {
+    company: 'لوفای آزمایشی', ceiling: 5000000, receipt_only_limit: 300000,
+    auto_cover_balance: 0, petty_code: '1010', receivable_code: '1110', next_no: 1,
+  }));
+  check(settings.status === 200, 'تنظیمات تنخواه ذخیره می‌شود');
+
+  const category = await json(await owner('POST', '/api/category', { name: 'ملزومات', code: '7010', detail: '701001', active: true }));
+  check(category.status === 200, 'دسته هزینه با کد سپیدار ساخته می‌شود');
+  state = await json(await owner('GET', '/api/state'));
+  const categoryId = state.body.categories.find(entry => entry.name === 'ملزومات')?.id;
+  check(Boolean(categoryId), 'دسته هزینه در حالت برنامه دیده می‌شود');
+
+  const custodian = client('smoke-custodian', custodianEmail);
+  const pending = await json(await register(custodian, custodianEmail, 'تنخواه‌دار آزمایشی', 'custodian'));
+  check(pending.status === 200 && pending.body.status === 'pending', 'ثبت‌نام تنخواه‌دار تا تأیید مالک در انتظار می‌ماند');
+  const approvedMember = await json(await owner('POST', '/api/member/approve', { email: custodianEmail }));
+  check(approvedMember.status === 200, 'مالک دسترسی تنخواه‌دار را فعال می‌کند');
+  const custodianLogin = await json(await login(custodian, custodianEmail));
+  check(custodianLogin.status === 200 && custodianLogin.body.status === 'signed-in', 'تنخواه‌دار با رمز خودش وارد می‌شود');
+
+  let custodianState = await json(await custodian('GET', '/api/state'));
+  check(custodianState.status === 200 && custodianState.body.target === custodianEmail, 'تنخواه‌دار روی تنخواه خودش قرار می‌گیرد');
+  check(custodianState.body.members.length === 1 && custodianState.body.config.ceiling === 5000000, 'تنخواه‌دار فقط خودش را می‌بیند و سقف را می‌خواند');
+  check(custodianState.body.categories.every(entry => entry.active) &&
+    custodianState.body.categories.some(entry => entry.name === 'ملزومات'), 'دسته‌های فعال برای تنخواه‌دار خوانده می‌شوند');
+
+  const detail = await json(await owner('POST', '/api/detail', { fund: custodianEmail, code: '1010001' }));
+  check(detail.status === 200, 'کد تفصیلی تنخواه‌دار ذخیره می‌شود');
+  const charge = await json(await owner('POST', '/api/charge', {
+    id: randomUUID(), fund: custodianEmail, amount: 1000000, date: today, method: 'transfer', reference: 'CHG-1',
+  }));
+  check(charge.status === 200, 'حسابدار تنخواه را شارژ می‌کند');
+
+  state = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent(custodianEmail)));
+  check(state.body.target === custodianEmail && state.body.summary.charged === 1000000, 'حسابدار مانده تنخواه‌دار را می‌بیند');
+
+  const addExpense = async (amount, reference = '') => {
+    const form = new FormData();
+    form.set('fund', custodianEmail);
+    form.set('id', randomUUID());
+    form.set('amount', String(amount));
+    form.set('date', today);
+    form.set('category', categoryId);
+    form.set('method', 'cash');
+    form.set('description', 'خرید ملزومات آزمایشی');
+    form.set('reference', reference);
+    form.set('mode', 'custodian');
+    form.set('payment', pdf('receipt ' + amount));
+    form.set('invoice', pdf('invoice ' + amount));
+    return json(await custodian('POST', '/api/expense', form));
+  };
+
+  const firstExpense = await addExpense(300000);
+  check(firstExpense.status === 200 && firstExpense.body.ok, 'تنخواه‌دار هزینه با مدرک پرداخت و فاکتور ثبت می‌کند');
+  custodianState = await json(await custodian('GET', '/api/state'));
+  check(custodianState.body.summary.ready === 1 && custodianState.body.expenses[0].status === 'ready', 'هزینه آماده تحویل است');
+  const paymentKey = custodianState.body.expenses[0].payment_file?.key;
+  check(Boolean(paymentKey), 'مدرک پرداخت به هزینه متصل است');
+
+  const firstCover = await json(await custodian('POST', '/api/cover', {
+    fund: custodianEmail, id: randomUUID(), expenses: [firstExpense.body.id],
+  }));
+  check(firstCover.status === 200 && Boolean(firstCover.body.id), 'تنخواه‌دار روکش دستی می‌سازد');
+
+  const earlyXls = await owner('GET', '/api/cover/' + firstCover.body.id + '/xls');
+  check(earlyXls.status === 409, 'خروجی سپیدار قبل از تأیید ساخته نمی‌شود');
+
+  const accountant = client('smoke-accountant', accountantEmail);
+  const pendingAccountant = await json(await register(accountant, accountantEmail, 'حسابدار آزمایشی', 'accountant'));
+  check(pendingAccountant.body.status === 'pending', 'حسابدار دوم بدون تأیید مالک وارد نمی‌شود');
+  await owner('POST', '/api/member/approve', { email: accountantEmail });
+  const accountantLogin = await json(await login(accountant, accountantEmail));
+  check(accountantLogin.body.status === 'signed-in', 'حسابدار تأییدشده وارد می‌شود');
+
+  const accountantState = await json(await accountant('GET', '/api/state'));
+  check(accountantState.status === 200 && accountantState.body.target === custodianEmail,
+    'نمای پیش‌فرض حسابدار روی تنخواه‌دار است، نه ایمیل خودش');
+  check(accountantState.body.expenses[0]?.id === firstExpense.body.id, 'حسابدار هزینه‌های تنخواه‌دار را می‌بیند');
+
+  const approved = await json(await accountant('POST', '/api/review', {
+    id: firstCover.body.id, action: 'approved', number: 1, date: today,
+  }));
+  check(approved.status === 200, 'حسابدار روکش را تأیید می‌کند');
+  const approvedCover = await json(await accountant('GET', '/api/cover/' + firstCover.body.id));
+  check(approvedCover.body.status === 'approved' && approvedCover.body.voucher_date === today, 'تاریخ سند روی روکش ثبت می‌شود');
+
+  const xls = await accountant('GET', '/api/cover/' + firstCover.body.id + '/xls');
+  const xlsBytes = Buffer.from(await xls.arrayBuffer());
+  const encodedDate = Buffer.from(today.split('').join('\0'), 'latin1');
+  check(xls.status === 200 && xlsBytes.includes(encodedDate), 'فایل سپیدار تاریخ کامل سند را دارد');
+
+  const bundle = await accountant('GET', '/api/cover/' + firstCover.body.id + '/bundle');
+  const zipBytes = Buffer.from(await bundle.arrayBuffer());
+  check(bundle.status === 200 && zipBytes.subarray(0, 2).toString() === 'PK', 'بسته روکش و ضمائم ZIP معتبر است');
+  check(zipBytes.readUInt16LE(12) === 0 && zipBytes.readUInt16LE(14) === 33, 'هدر ZIP تاریخ معتبر DOS دارد');
+
+  const file = await accountant('GET', '/api/file/' + paymentKey);
+  check(file.status === 200 && String(file.headers.get('content-type')).includes('pdf'), 'حسابدار مدرک پرداخت را می‌خواند');
+
+  const secondExpense = await addExpense(100000, '');
+  const secondCover = await json(await custodian('POST', '/api/cover', {
+    fund: custodianEmail, id: randomUUID(), expenses: [secondExpense.body.id],
+  }));
+  const duplicate = await json(await accountant('POST', '/api/review', {
+    id: secondCover.body.id, action: 'approved', number: 1, date: today,
+  }));
+  check(duplicate.status === 409 && String(duplicate.body?.error).includes('قبلاً'),
+    'شماره سند تکراری پاسخ ۴۰۹ با پیام فارسی می‌دهد');
+  const unchanged = await json(await accountant('GET', '/api/cover/' + secondCover.body.id));
+  check(unchanged.body.status === 'submitted', 'تأیید ناموفق روکش را نیمه‌کاره تغییر نمی‌دهد');
+
+  const history = await json(await accountant('GET', '/api/history?fund=' + encodeURIComponent(custodianEmail) + '&kind=expenses'));
+  check(history.status === 200 && history.body.length === 2, 'تاریخچه بدون پارامتر before هم پاسخ می‌دهد');
+
+  const anonymous = await worker.fetch(new Request('http://localhost/api/state', {
+    headers: { 'oai-authenticated-user-id': 'anonymous', 'oai-authenticated-user-email': 'anon@smoke.invalid' },
+  }), env);
+  check(anonymous.status === 401, 'درخواست بدون نشست رد می‌شود');
+
+  const forged = await worker.fetch(new Request('http://localhost/api/void', {
+    method: 'POST',
+    headers: {
+      'oai-authenticated-user-id': 'smoke-owner', 'oai-authenticated-user-email': ownerEmail,
+      origin: 'https://evil.example', 'sec-fetch-site': 'cross-site', 'content-type': 'application/json',
+    },
+    body: '{}',
+  }), env);
+  check(forged.status === 403, 'درخواست تغییر از مبدأ دیگر رد می‌شود');
+
+  const badDate = await json(await owner('POST', '/api/charge', {
+    id: randomUUID(), fund: custodianEmail, amount: 1000, date: '1500/01/01', method: 'cash', reference: '',
+  }));
+  check(badDate.status === 400, 'تاریخ نامعتبر با پاسخ ۴۰۰ رد می‌شود');
+
+  console.log('\n' + passed + ' بررسی با موفقیت انجام شد.');
+} catch (error) {
+  console.error('\n' + error.message);
+  process.exitCode = 1;
+}

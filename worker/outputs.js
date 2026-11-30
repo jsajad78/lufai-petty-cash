@@ -98,7 +98,7 @@ async function* zipEntries(entries) {
   for (const entry of entries) {
     const name = encoder.encode(entry.path);
     const start = offset;
-    const header = zipRecord(30, 0x04034b50, [[4, 20], [6, 0x0808], [12, 33], [26, name.length]], name);
+    const header = zipRecord(30, 0x04034b50, [[4, 20], [6, 0x0808], [12, 0], [14, 33], [26, name.length]], name);
     yield header;
     offset += header.length;
     let crc = 0xffffffff;
@@ -147,7 +147,7 @@ export function downloadBundle(cover, bucket) {
 
 export function voucherFile(cover) {
   const allRows = [template.headers, ...parse(cover.voucher).map(line => [
-    template.kind, cover.voucher_no, cover.voucher_date.slice(-8), 'روکش تنخواه شماره ' + coverNumber(cover),
+    template.kind, cover.voucher_no, cover.voucher_date, 'روکش تنخواه شماره ' + coverNumber(cover),
     line.code, line.detail, line.debit, line.credit, line.description, line.reference,
     '', template.entity, template.entityRef,
   ])];
