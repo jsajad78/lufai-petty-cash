@@ -18,7 +18,7 @@ function brand() {
 
 function shell(content) {
   panel.innerHTML = '<section class="auth-card" aria-labelledby="auth-title"><div class="auth-brand">' + brand() +
-    '<div><p>لوفای</p><h1 id="auth-title">مدیریت تنخواه</h1></div></div>' + content + '</section>';
+    '<div><p>لوفای</p><h1 id="auth-title">تنخواه زریال</h1></div></div>' + content + '</section>';
 }
 
 function password(name, label, fresh) {

@@ -15,6 +15,7 @@ const env = await localRuntime(mode);
 
 const password = 'smoke-test-pass-1234';
 const ownerEmail = 'owner@smoke.invalid';
+env.ZARYAAL_OWNER_EMAIL = ownerEmail;
 const custodianEmail = 'custodian@smoke.invalid';
 const accountantEmail = 'accountant@smoke.invalid';
 const persian = new Intl.DateTimeFormat('en-u-ca-persian', {
@@ -64,6 +65,10 @@ try {
   const owner = client('smoke-owner', ownerEmail);
   const context = await json(await owner('GET', '/api/auth/context'));
   check(context.status === 200 && context.body.hasAccount === false, 'حساب تازه هنوز اعتبارنامه ندارد');
+
+  const unlisted = client('smoke-unlisted', 'unlisted@smoke.invalid');
+  const unlistedRegistration = await json(await register(unlisted, 'unlisted@smoke.invalid', 'همکار آزمایشی', 'accountant'));
+  check(unlistedRegistration.body.status === 'pending', 'اولین ثبت‌نام بدون ایمیل تعیین‌شده دسترسی مالک نمی‌گیرد');
 
   const firstOwner = await json(await register(owner, ownerEmail, 'مالک آزمایشی', 'accountant'));
   check(firstOwner.status === 200 && firstOwner.body.status === 'signed-in', 'اولین ثبت‌نام به‌عنوان مالک وارد می‌شود');
@@ -118,13 +123,35 @@ try {
   state = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent(custodianEmail)));
   check(state.body.target === custodianEmail && state.body.summary.charged === 1000000, 'حسابدار مانده تنخواه‌دار را می‌بیند');
 
-  const addExpense = async (amount, reference = '') => {
+  const office = await json(await owner('POST', '/api/centers', { entries: [
+    { code: '0101', name: 'دفتر آزمایشی' }, { code: '0202', name: 'فروشگاه آزمایشی' },
+  ] }));
+  check(office.status === 200, 'حسابدار فهرست مراکز هزینه را تنظیم می‌کند');
+  state = await json(await owner('GET', '/api/state'));
+  const [firstCenter, secondCenter] = state.body.centers;
+  const assign = await json(await owner('POST', '/api/centers/assign', {
+    fund: custodianEmail, centers: [firstCenter.id, secondCenter.id],
+  }));
+  check(assign.status === 200, 'حسابدار دو مرکز قابل انتخاب برای تنخواه تعیین می‌کند');
+  const blocked = await json(await custodian('POST', '/api/centers/assign', { centers: [] }));
+  check(blocked.status === 403, 'تنخواه‌دار نمی‌تواند تخصیص مرکز را تغییر دهد');
+  const privateSettings = await json(await custodian('GET', '/api/catalog'));
+  check(privateSettings.status === 403, 'تنخواه‌دار کدینگ و نگاشت حساب‌ها را نمی‌بیند');
+  const foreignFund = await json(await custodian('GET', '/api/state?fund=' + encodeURIComponent(ownerEmail)));
+  check(foreignFund.status === 403, 'تنخواه‌دار به تنخواه شخص دیگر دسترسی ندارد');
+  const ruleOnly = await json(await owner('POST', '/api/settings', { receipt_only_limit: 350000 }));
+  state = await json(await owner('GET', '/api/state'));
+  check(ruleOnly.status === 200 && state.body.config.petty_code === '1010' && state.body.config.receipt_only_limit === 350000,
+    'ذخیره قواعد ثبت، حساب‌های سپیدار را تغییر نمی‌دهد');
+
+  const addExpense = async (amount, reference = '', center, category = categoryId) => {
     const form = new FormData();
     form.set('fund', custodianEmail);
     form.set('id', randomUUID());
     form.set('amount', String(amount));
     form.set('date', today);
-    form.set('category', categoryId);
+    form.set('category', category);
+    if (center) form.set('center', center);
     form.set('method', 'cash');
     form.set('description', 'خرید ملزومات آزمایشی');
     form.set('reference', reference);
@@ -134,12 +161,16 @@ try {
     return json(await custodian('POST', '/api/expense', form));
   };
 
+  const unauthorizedCenter = await addExpense(300000, '', firstCenter.id);
+  check(unauthorizedCenter.status === 403, 'ثبت مستقیم مرکز هزینه توسط تنخواه‌دار رد می‌شود');
   const firstExpense = await addExpense(300000);
   check(firstExpense.status === 200 && firstExpense.body.ok, 'تنخواه‌دار هزینه با مدرک پرداخت و فاکتور ثبت می‌کند');
   custodianState = await json(await custodian('GET', '/api/state'));
   check(custodianState.body.summary.ready === 1 && custodianState.body.expenses[0].status === 'ready', 'هزینه آماده تحویل است');
   const paymentKey = custodianState.body.expenses[0].payment_file?.key;
   check(Boolean(paymentKey), 'مدرک پرداخت به هزینه متصل است');
+  check(custodianState.body.centers.length === 0 && custodianState.body.assigned.length === 0 && !custodianState.body.expenses[0].center,
+    'تنخواه‌دار از فهرست مراکز بی‌نیاز است و هزینه بدون تخصیص ثبت می‌شود');
 
   const firstCover = await json(await custodian('POST', '/api/cover', {
     fund: custodianEmail, id: randomUUID(), expenses: [firstExpense.body.id],
@@ -161,12 +192,22 @@ try {
     'نمای پیش‌فرض حسابدار روی تنخواه‌دار است، نه ایمیل خودش');
   check(accountantState.body.expenses[0]?.id === firstExpense.body.id, 'حسابدار هزینه‌های تنخواه‌دار را می‌بیند');
 
+  const beforeReview = await json(await accountant('GET', '/api/cover/' + firstCover.body.id));
+  const expenseSeq = beforeReview.body.snapshot.items[0].seq;
+  const review = { id: firstCover.body.id, action: 'approved', number: 1, date: today };
+  check((await json(await accountant('POST', '/api/review', review))).status === 400,
+    'وقتی چند مرکز مجاز است، حسابدار مرکز هزینه را تعیین می‌کند');
   const approved = await json(await accountant('POST', '/api/review', {
-    id: firstCover.body.id, action: 'approved', number: 1, date: today,
+    ...review, cost_centers: { [expenseSeq]: secondCenter.id },
   }));
   check(approved.status === 200, 'حسابدار روکش را تأیید می‌کند');
   const approvedCover = await json(await accountant('GET', '/api/cover/' + firstCover.body.id));
   check(approvedCover.body.status === 'approved' && approvedCover.body.voucher_date === today, 'تاریخ سند روی روکش ثبت می‌شود');
+  check(approvedCover.body.snapshot.items[0].center_code === secondCenter.code, 'مرکز تأییدشده همراه روکش بایگانی می‌شود');
+  const approvedExpense = await json(await custodian('GET', '/api/state'));
+  check(approvedExpense.body.expenses[0].center_code === secondCenter.code, 'مرکز تأییدشده در گردش همان هزینه دیده می‌شود');
+  const hiddenVoucher = await custodian('GET', '/api/cover/' + firstCover.body.id + '/xls');
+  check(hiddenVoucher.status === 403, 'دانلود سند حسابداری برای تنخواه‌دار بسته است');
 
   const xls = await accountant('GET', '/api/cover/' + firstCover.body.id + '/xls');
   const xlsBytes = Buffer.from(await xls.arrayBuffer());
@@ -176,22 +217,38 @@ try {
   const bundle = await accountant('GET', '/api/cover/' + firstCover.body.id + '/bundle');
   const zipBytes = Buffer.from(await bundle.arrayBuffer());
   check(bundle.status === 200 && zipBytes.subarray(0, 2).toString() === 'PK', 'بسته روکش و ضمائم ZIP معتبر است');
-  check(zipBytes.readUInt16LE(12) === 0 && zipBytes.readUInt16LE(14) === 33, 'هدر ZIP تاریخ معتبر DOS دارد');
+  check(zipBytes.readUInt16LE(10) === 0 && zipBytes.readUInt16LE(12) === 33 && zipBytes.readUInt32LE(14) === 0, 'هدر ZIP تاریخ معتبر DOS دارد');
 
   const file = await accountant('GET', '/api/file/' + paymentKey);
   check(file.status === 200 && String(file.headers.get('content-type')).includes('pdf'), 'حسابدار مدرک پرداخت را می‌خواند');
 
-  const secondExpense = await addExpense(100000, '');
+  const centerLimit = await json(await owner('POST', '/api/centers/assign', {
+    fund: custodianEmail, centers: [firstCenter.id],
+  }));
+  check(centerLimit.status === 200, 'یک مرکز برای تخصیص خودکار هنگام تأیید باقی می‌ماند');
+  const secondExpense = await addExpense(100000, '', undefined, 'other');
   const secondCover = await json(await custodian('POST', '/api/cover', {
     fund: custodianEmail, id: randomUUID(), expenses: [secondExpense.body.id],
   }));
+  const secondSnapshot = await json(await accountant('GET', '/api/cover/' + secondCover.body.id));
+  const secondSeq = secondSnapshot.body.snapshot.items[0].seq;
+  const coding = { rows: { [secondSeq]: { code: '7010', detail: '701001' } } };
   const duplicate = await json(await accountant('POST', '/api/review', {
-    id: secondCover.body.id, action: 'approved', number: 1, date: today,
+    id: secondCover.body.id, action: 'approved', number: 1, date: today, sepidar: coding,
   }));
   check(duplicate.status === 409 && String(duplicate.body?.error).includes('قبلاً'),
     'شماره سند تکراری پاسخ ۴۰۹ با پیام فارسی می‌دهد');
   const unchanged = await json(await accountant('GET', '/api/cover/' + secondCover.body.id));
-  check(unchanged.body.status === 'submitted', 'تأیید ناموفق روکش را نیمه‌کاره تغییر نمی‌دهد');
+  check(unchanged.body.status === 'submitted' && unchanged.body.snapshot.items[0].center_code == null,
+    'تأیید ناموفق روکش و مرکز را نیمه‌کاره تغییر نمی‌دهد');
+  const bookedOther = await json(await accountant('POST', '/api/review', {
+    id: secondCover.body.id, action: 'approved', number: 2, date: today, sepidar: coding,
+  }));
+  const otherCover = await json(await accountant('GET', '/api/cover/' + secondCover.body.id));
+  state = await json(await owner('GET', '/api/state'));
+  check(bookedOther.status === 200 && otherCover.body.snapshot.items[0].center_code === firstCenter.code &&
+    state.body.categories.find(c => c.id === 'other').code === '',
+    'مرکز یکتا خودکار تخصیص می‌گیرد و حساب سایر هزینه‌ها فقط روی همان ردیف می‌نشیند');
 
   const history = await json(await accountant('GET', '/api/history?fund=' + encodeURIComponent(custodianEmail) + '&kind=expenses'));
   check(history.status === 200 && history.body.length === 2, 'تاریخچه بدون پارامتر before هم پاسخ می‌دهد');

@@ -47,27 +47,42 @@ export async function saveCatalog(db, entries) {
 }
 
 export async function ensureDefaultCatalog(env) {
-  const first = env.ZARYAAL_ACCOUNT_SEED_01;
-  if (!first) return;
+  if (!env.ZARYAAL_ACCOUNT_SEED_01) return;
   const db = env.DB;
-  const id = 'zaryaal-initial-chart';
-  if (await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', id).first()) return;
-  const encoded = Object.keys(env).filter(key => /^ZARYAAL_ACCOUNT_SEED_\d{2}$/.test(key))
-    .sort().map(key => env[key]).join('');
-  const archive = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
-  const plain = new Response(new Blob([archive]).stream().pipeThrough(new DecompressionStream('gzip')));
-  const list = normalizeList(await plain.json());
-  const petty = list.find(entry => entry.level === 'subsidiary' && entry.code === '121503')?.code ?? '';
-  await db.batch([
-    stmt(db, insertList + ' WHERE NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?) ON CONFLICT(level,code) DO NOTHING',
-      JSON.stringify(list), id),
-    stmt(db, `UPDATE settings SET
-      company=CASE WHEN TRIM(company)='' THEN 'شرکت سرمایه زریال' ELSE company END,
-      petty_code=CASE WHEN TRIM(petty_code)='' AND EXISTS(
-        SELECT 1 FROM account_catalog WHERE level='subsidiary' AND code=? AND archived=0) THEN ? ELSE petty_code END
-      WHERE id=1 AND NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?)`, petty, petty, id),
-    stmt(db, 'INSERT INTO catalog_seed(id) VALUES(?) ON CONFLICT(id) DO NOTHING', id),
-  ]);
+  const chartId = 'zaryaal-initial-chart';
+  const mappingId = 'zaryaal-petty-mappings-v1';
+  if (await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', mappingId).first()) return;
+  const writes = [];
+  if (!await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', chartId).first()) {
+    const encoded = Object.keys(env).filter(key => /^ZARYAAL_ACCOUNT_SEED_\d{2}$/.test(key))
+      .sort().map(key => env[key]).join('');
+    const archive = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+    const plain = new Response(new Blob([archive]).stream().pipeThrough(new DecompressionStream('gzip')));
+    const list = normalizeList(await plain.json());
+    writes.push(
+      stmt(db, insertList + ' WHERE NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?) ON CONFLICT(level,code) DO NOTHING',
+        JSON.stringify(list), chartId),
+      stmt(db, `UPDATE settings SET
+        company=CASE WHEN TRIM(company)='' THEN 'شرکت سرمایه زریال' ELSE company END,
+        petty_code=CASE WHEN TRIM(petty_code)='' AND EXISTS(
+          SELECT 1 FROM account_catalog WHERE level='subsidiary' AND code='121503' AND archived=0) THEN '121503' ELSE petty_code END
+        WHERE id=1 AND NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?)`, chartId),
+      stmt(db, 'INSERT INTO catalog_seed(id) VALUES(?) ON CONFLICT(id) DO NOTHING', chartId),
+    );
+  }
+  const defaults = [
+    { id: 'transport', name: 'حمل‌ونقل و پیک', code: '611206' },
+    { id: 'office', name: 'ملزومات اداری', code: '611204' },
+    { id: 'service', name: 'تعمیر و نگهداری', code: '611202' },
+  ];
+  writes.push(
+    stmt(db, `UPDATE categories AS k SET code=json_extract(j.value,'$.code') FROM json_each(?) j
+      WHERE k.id=json_extract(j.value,'$.id') AND k.name=json_extract(j.value,'$.name') AND k.code='' AND k.detail='' AND k.active=1
+      AND EXISTS(SELECT 1 FROM account_catalog a WHERE a.level='subsidiary' AND a.code=json_extract(j.value,'$.code') AND a.archived=0)
+      AND NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?)`, JSON.stringify(defaults), mappingId),
+    stmt(db, 'INSERT INTO catalog_seed(id) VALUES(?) ON CONFLICT(id) DO NOTHING', mappingId),
+  );
+  await db.batch(writes);
 }
 
 export function catalog(db, includeArchived) {

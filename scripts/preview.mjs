@@ -5,6 +5,7 @@ import { localRuntime } from './local-runtime.mjs';
 
 const mode = '.preview';
 const env = await localRuntime(mode);
+env.ZARYAAL_OWNER_EMAIL = 'owner@preview.invalid';
 
 await import('./build.mjs');
 const { default: worker } = await import('../dist/server/index.js');

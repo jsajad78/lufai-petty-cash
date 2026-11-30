@@ -123,15 +123,22 @@ async function register(request, env, data, person) {
   const record = await stmt(db, `INSERT OR IGNORE INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
     VALUES(?,?,?,?,?,?,?)`, address, person.actor, name, role, salt, passwordHash, now()).run();
   if (record.meta.changes !== 1) throw new ClientError('این حساب قبلاً ثبت‌نام کرده است. از صفحه ورود استفاده کنید.', 409);
-  // The first account on a fresh deployment becomes the owner; otherwise nobody
-  // could ever approve members or configure the app.
-  const owner = await stmt(db, `SELECT email FROM members WHERE role='owner' LIMIT 1`).first();
-  if (!owner) {
-    await db.batch([
-      stmt(db, `UPDATE app_credentials SET role='accountant' WHERE email=? AND actor_id=?`, address, person.actor),
-      stmt(db, `INSERT OR IGNORE INTO members(email,name,actor_id,role) VALUES(?,?,?,'owner')`, address, name, person.actor),
+  return authorizeMember(request, env, person, name, role);
+}
+
+async function authorizeMember(request, env, person, name, role) {
+  const db = env.DB;
+  const { address } = person;
+  if (person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase()) {
+    const owner = await db.batch([
+      stmt(db, `INSERT OR IGNORE INTO members(email,name,actor_id,role)
+        SELECT ?,?,?,'owner' WHERE NOT EXISTS(SELECT 1 FROM members WHERE role='owner')`,
+      address, name, person.actor),
+      stmt(db, `UPDATE app_credentials SET role='accountant' WHERE email=? AND actor_id=?
+        AND EXISTS(SELECT 1 FROM members WHERE email=? AND actor_id=? AND role='owner')`,
+      address, person.actor, address, person.actor),
     ]);
-    return openSession(request, db, person, 'accountant');
+    if (owner[1].meta.changes) return openSession(request, db, person, 'accountant');
   }
   return openSession(request, db, person, role);
 }
@@ -154,7 +161,7 @@ async function login(request, env, data, person) {
   if (!account || !equal(attempt, account.password_hash)) throw new ClientError('ایمیل یا رمز عبور درست نیست.', 400);
 
   await stmt(db, 'DELETE FROM app_signin_attempts WHERE actor_id=?', person.actor).run();
-  return openSession(request, db, person, account.role);
+  return authorizeMember(request, env, person, account.name, account.role);
 }
 
 export async function authRoute(request, env, path) {

@@ -47,3 +47,29 @@ export function reviewDecisions(input, items) {
     return [seq, clean(reason, 'دلیل مغایرت', 250)];
   }));
 }
+
+export function reviewCenters(db, target) {
+  return rows(stmt(db, `SELECT c.id,c.code,c.name FROM cost_centers c WHERE c.active=1 AND (
+    EXISTS(SELECT 1 FROM fund_centers f WHERE f.custodian=? AND f.center=c.id)
+    OR NOT EXISTS(SELECT 1 FROM fund_centers f JOIN cost_centers fc ON fc.id=f.center AND fc.active=1 WHERE f.custodian=?)
+  ) ORDER BY c.name,c.code`, target, target));
+}
+
+export function allocateCenters(centers, items, requested = {}) {
+  if (!requested || typeof requested !== 'object' || Array.isArray(requested) ||
+    Object.keys(requested).some(seq => !items.some(item => String(item.seq) === seq))) {
+    throw new ClientError('فهرست مراکز هزینه با ردیف‌های پذیرفته‌شده سازگار نیست.');
+  }
+  const options = new Map(centers.map(center => [center.id, center]));
+  const changes = new Map();
+  for (const item of items) {
+    const chosen = requested[item.seq];
+    if (!chosen && item.center_code) continue;
+    const center = chosen ? options.get(uuid(chosen)) : centers.length === 1 ? centers[0] : null;
+    if (!center && (chosen || centers.length)) {
+      throw new ClientError('مرکز هزینهٔ «' + item.description + '» را از فهرست انتخاب کنید.');
+    }
+    if (center) changes.set(item.seq, center);
+  }
+  return changes;
+}
