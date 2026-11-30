@@ -1,6 +1,8 @@
 import assets from './assets.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { authRoute, signedInMember } from './auth.js';
+import { assignCenters, catalog, costCenters, reviewDecisions, saveCatalog } from './company.js';
+import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
@@ -26,17 +28,19 @@ async function state(db, user, address) {
     stmt(db, 'SELECT email,name,role FROM members WHERE (role IN (\'owner\',\'custodian\') OR ?=1) AND (?=1 OR email=?) ORDER BY name', Number(user.role === 'owner'), Number(finance(user)), user.email),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target),
     stmt(db, `SELECT e.*, k.name AS category_name, c.status AS cover_status,
+      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,
       (SELECT json_object('key',key,'name',name,'type',type) FROM attachments WHERE key=e.payment) AS payment_file,
       (SELECT json_group_array(json_object('key',a.key,'name',a.name,'type',a.type))
         FROM json_each(e.invoices) j JOIN attachments a ON a.key=j.value) AS invoice_files
       FROM expenses e JOIN categories k ON k.id=e.category LEFT JOIN covers c ON c.id=e.cover_id
       WHERE e.custodian=? ORDER BY e.seq DESC LIMIT 201`, target),
     stmt(db, 'SELECT seq,id,amount,date,method,reference,description,created FROM charges WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
-    stmt(db, 'SELECT seq,id,status,total,created,reviewed,reason,voucher_no,json_array_length(snapshot,\'$.items\') AS item_count FROM covers WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
+    stmt(db, 'SELECT seq,id,number,balance_at_close,status,total,debt_total,created,reviewed,reason,voucher_no,json_array_length(snapshot,\'$.items\') AS item_count FROM covers WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
     stmt(db, `SELECT
       (SELECT COALESCE(SUM(amount),0) FROM charges WHERE custodian=?) AS charged,
       COALESCE(SUM(CASE WHEN e.state<>'void' THEN e.amount ELSE 0 END),0) AS spent,
-      COALESCE(SUM(CASE WHEN c.status='approved' THEN e.amount ELSE 0 END),0) AS approved,
+      COALESCE(SUM(CASE WHEN c.status='approved' AND json_extract(c.decisions,'$."'||e.seq||'"') IS NULL THEN e.amount ELSE 0 END),0) AS approved,
+      COALESCE(SUM(CASE WHEN c.status='approved' AND json_extract(c.decisions,'$."'||e.seq||'"') IS NOT NULL THEN e.amount ELSE 0 END),0) AS debt,
       COALESCE(SUM(CASE WHEN e.state='ready' AND e.cover_id IS NULL THEN 1 ELSE 0 END),0) AS ready,
       (SELECT COUNT(*) FROM covers WHERE status='submitted' AND custodian=?) AS pending
       FROM expenses e LEFT JOIN covers c ON c.id=e.cover_id WHERE e.custodian=?`, target, target, target),
@@ -45,10 +49,22 @@ async function state(db, user, address) {
   const requests = user.role === 'owner' ? await rows(stmt(db, `SELECT c.email,c.name,c.role FROM app_credentials c
     WHERE NOT EXISTS (SELECT 1 FROM members m WHERE m.email=c.email)
     ORDER BY c.created LIMIT 100`)) : [];
+  const reviewQueue = finance(user) ? await rows(stmt(db, `SELECT c.id,c.seq,c.number,c.total,c.created,m.name
+    FROM covers c JOIN members m ON m.email=c.custodian
+    WHERE c.status='submitted' ORDER BY c.seq DESC LIMIT 20`)) : [];
+  const [centers, assigned] = await Promise.all([
+    finance(user) ? rows(stmt(db, 'SELECT id,code,name,active FROM cost_centers ORDER BY name')) : [],
+    rows(stmt(db, `SELECT c.id,c.code,c.name FROM fund_centers f JOIN cost_centers c ON c.id=f.center
+      WHERE f.custodian=? AND c.active=1 ORDER BY c.name`, target)),
+  ]);
   return {
-    requests,
+    requests, reviewQueue, centers, assigned,
+    centerRequired: Boolean(await stmt(db, 'SELECT id FROM cost_centers WHERE active=1 LIMIT 1').first()),
     user: { email: user.email, name: user.name, role: user.role }, target, today: dateText(new Date()),
-    config: finance(user) ? config[0] : { company: config[0].company, ceiling: config[0].ceiling },
+    config: finance(user) ? config[0] : {
+      company: config[0].company, ceiling: config[0].ceiling,
+      receipt_only_limit: config[0].receipt_only_limit, auto_cover_balance: config[0].auto_cover_balance,
+    },
     categories: finance(user) ? categories : categories.filter(c => c.active).map(({ id, name, active }) => ({ id, name, active })),
     members, detail: finance(user) ? detail[0]?.code ?? '' : '',
     expenses: expenses.map(expenseView), charges, covers, summary: summary[0],
@@ -58,7 +74,7 @@ async function state(db, user, address) {
 function expenseView(row) {
   return {
     ...row, invoices: undefined, payment_file: row.payment_file ? parse(row.payment_file) : null, invoice_files: parse(row.invoice_files),
-    status: row.cover_status || row.state,
+    status: row.debt_reason ? 'debt' : row.cover_status || row.state,
   };
 }
 
@@ -67,13 +83,14 @@ async function history(db, user, query) {
   const before = integer(query.get('before'), 'صفحه', 1, Number.MAX_SAFE_INTEGER);
   switch (query.get('kind')) {
     case 'expenses': return (await rows(stmt(db, `SELECT e.*,k.name AS category_name,c.status AS cover_status,
+      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,
       (SELECT json_object('key',key,'name',name,'type',type) FROM attachments WHERE key=e.payment) AS payment_file,
       (SELECT json_group_array(json_object('key',a.key,'name',a.name,'type',a.type))
         FROM json_each(e.invoices) j JOIN attachments a ON a.key=j.value) AS invoice_files
       FROM expenses e JOIN categories k ON k.id=e.category LEFT JOIN covers c ON c.id=e.cover_id
       WHERE e.custodian=? AND e.seq<? ORDER BY e.seq DESC LIMIT 201`, target, before))).map(expenseView);
     case 'charges': return rows(stmt(db, 'SELECT seq,id,amount,date,method,reference,description,created FROM charges WHERE custodian=? AND seq<? ORDER BY seq DESC LIMIT 201', target, before));
-    case 'covers': return rows(stmt(db, `SELECT seq,id,status,total,created,reviewed,reason,voucher_no,
+    case 'covers': return rows(stmt(db, `SELECT seq,id,number,balance_at_close,status,total,debt_total,created,reviewed,reason,voucher_no,
       json_array_length(snapshot,'$.items') AS item_count FROM covers WHERE custodian=? AND seq<? ORDER BY seq DESC LIMIT 201`, target, before));
     default: missing();
   }
@@ -83,9 +100,16 @@ async function configure(db, user, input) {
   requireFinance(user);
   const company = clean(input.company, 'نام مجموعه', 100, false);
   const limit = integer(input.ceiling, 'سقف ثبت', 0);
+  const saved = await stmt(db, 'SELECT receipt_only_limit,auto_cover_balance,receivable_code FROM settings WHERE id=1').first();
+  const receiptOnly = integer(input.receipt_only_limit ?? saved.receipt_only_limit, 'سقف ثبت فقط با فیش', 0);
+  const lowBalance = integer(input.auto_cover_balance ?? saved.auto_cover_balance, 'مانده بستن خودکار روکش', 0);
+  if (limit && receiptOnly >= limit) throw new ClientError('سقف ثبت فقط با فیش باید کمتر از سقف ثبت هر هزینه باشد.');
   const pettyCode = code(input.petty_code, 'کد معین تنخواه');
+  const receivable = code(input.receivable_code ?? saved.receivable_code, 'کد معین مطالبات از تنخواه‌دار');
+  if (receivable && receivable === pettyCode) throw new ClientError('کد مطالبات و کد تنخواه باید متفاوت باشند.');
   const next = integer(input.next_no, 'شماره بعدی سند', 1, 2147483647);
-  await stmt(db, 'UPDATE settings SET company=?,ceiling=?,petty_code=?,next_no=? WHERE id=1', company, limit, pettyCode, next).run();
+  await stmt(db, 'UPDATE settings SET company=?,ceiling=?,receipt_only_limit=?,auto_cover_balance=?,petty_code=?,receivable_code=?,next_no=? WHERE id=1',
+    company, limit, receiptOnly, lowBalance, pettyCode, receivable, next).run();
 }
 
 async function category(db, user, input) {
@@ -152,14 +176,25 @@ const allowedSignatures = [
   ['image/jpeg', bytes => bytes.slice(0, 3).join() === '255,216,255'],
   ['image/png', bytes => bytes.slice(0, 8).join() === '137,80,78,71,13,10,26,10'],
   ['image/webp', bytes => bytes.slice(0, 4).join() === '82,73,70,70' && bytes.slice(8, 12).join() === '87,69,66,80'],
+  ['image/heic', bytes => heifBrand(bytes, ['heic', 'heix', 'hevc', 'hevx'])],
+  ['image/heif', bytes => heifBrand(bytes, ['mif1', 'msf1'])],
 ];
+
+function heifBrand(bytes, brands) {
+  const head = new TextDecoder('latin1').decode(bytes);
+  if (head.slice(4, 8) !== 'ftyp') return false;
+  const boxEnd = Math.min(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0), head.length);
+  if (brands.includes(head.slice(8, 12))) return true;
+  for (let i = 16; i + 4 <= boxEnd; i += 4) if (brands.includes(head.slice(i, i + 4))) return true;
+  return false;
+}
 
 async function describeFile(file, label) {
   if (!(file instanceof File) || !file.size) throw new ClientError(label + ' را بارگذاری کنید.');
   if (file.size > LIMIT) throw new ClientError('حجم هر ضمیمه حداکثر ۴ مگابایت است.');
-  const start = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const start = new Uint8Array(await file.slice(0, 64).arrayBuffer());
   const type = allowedSignatures.find(([, matches]) => matches(start))?.[0];
-  if (!type) throw new ClientError('ضمیمه باید PDF یا تصویر JPG، PNG یا WebP باشد.');
+  if (!type) throw new ClientError('ضمیمه باید PDF یا تصویر JPG، PNG، WebP یا HEIC باشد.');
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return { key: crypto.randomUUID(), name: file.name.replace(/[\u0000-\u001f\\/:]/g, '_').slice(0, 120) || label,
     type, bytes: file.size, sha: Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join(''), file };
@@ -175,7 +210,7 @@ async function expensedEvidence(db, old, form) {
   const invoices = chosenInvoices.length
     ? await Promise.all(chosenInvoices.map(file => describeFile(file, 'فاکتور')))
     : old ? await rows(stmt(db, 'SELECT * FROM attachments WHERE key IN (SELECT value FROM json_each(?))', old.invoices)) : [];
-  if (!payment || !invoices.length) throw new ClientError('ثبت هزینه به مدرک پرداخت و فاکتور جداگانه نیاز دارد.');
+  if (!payment) throw new ClientError('مدرک پرداخت را اضافه کنید.');
   const evidence = [payment, ...invoices];
   if (new Set(evidence.map(file => file.sha)).size !== evidence.length) {
     throw new ClientError('مدرک پرداخت و فاکتورها باید فایل‌های جداگانه باشند.');
@@ -194,8 +229,11 @@ async function expense(request, db, bucket, user) {
     ? await stmt(db, 'SELECT * FROM expenses WHERE custodian=? AND id=?', target, uuid(existingId)).first()
     : null;
   if (existingId && !old) missing();
+  if (old && old.actor !== user.email) deny();
+  if (old?.last_operation === opId || (!old && await stmt(db, 'SELECT id FROM expenses WHERE id=? AND custodian=?', opId, target).first())) {
+    return expenseReceipt(db, old?.id ?? opId, target, opId);
+  }
   if (old && (old.cover_id || old.state === 'void')) throw new ClientError('این هزینه در حال حاضر قابل ویرایش نیست.', 409);
-  if (!old && await stmt(db, 'SELECT id FROM expenses WHERE id=? AND custodian=?', opId, target).first()) return;
   const rev = old ? integer(form.get('rev'), 'نسخه هزینه', 1, 1e8) : null;
   if (old && rev !== old.rev) throw new ClientError('این هزینه تغییر کرده است. صفحه را تازه کنید.', 409);
   const amount = integer(form.get('amount'), 'مبلغ هزینه');
@@ -204,15 +242,31 @@ async function expense(request, db, bucket, user) {
   const method = clean(form.get('method'), 'روش پرداخت');
   if (!methods.has(method)) throw new ClientError('روش پرداخت را انتخاب کنید.');
   const description = clean(form.get('description'), 'شرح هزینه', 220);
+  const centerId = form.get('center') ? uuid(form.get('center')) : null;
+  const selectedCenter = centerId ? await stmt(db, `SELECT c.id,c.code,c.name,c.active,
+    EXISTS(SELECT 1 FROM fund_centers f WHERE f.center=c.id AND f.custodian=?) AS assigned
+    FROM cost_centers c WHERE c.id=?`, target, centerId).first() : null;
+  if (centerId && (!selectedCenter || (!(selectedCenter.active && selectedCenter.assigned) && old?.center !== centerId))) {
+    throw new ClientError('این مرکز هزینه برای این تنخواه‌دار قابل انتخاب نیست.');
+  }
+  if (!centerId && await stmt(db, 'SELECT id FROM cost_centers WHERE active=1 LIMIT 1').first()) {
+    throw new ClientError('مرکز هزینه را انتخاب کنید. اگر فهرست خالی است، حسابدار باید آن را برای این تنخواه‌دار تعیین کند.');
+  }
+  const centerArgs = centerId && centerId === old?.center ? [old.center, old.center_code, old.center_name] :
+    [selectedCenter?.id ?? null, selectedCenter?.code ?? null, selectedCenter?.name ?? null];
   const reference = clean(digits(form.get('reference')), 'شماره پیگیری پرداخت', 100, method === 'transfer');
   const actor = form.get('mode') === 'custodian' ? false : finance(user);
-  const current = await stmt(db, 'SELECT ceiling FROM settings WHERE id=1').first();
+  const current = await stmt(db, 'SELECT ceiling,receipt_only_limit FROM settings WHERE id=1').first();
   if (!actor && (current.ceiling === 0 || amount >= current.ceiling)) {
     throw new ClientError(current.ceiling ? 'مبلغ باید کمتر از سقف ثبت تنخواه‌دار باشد.' : 'ابتدا حسابدار باید سقف ثبت هزینه را تعیین کند.');
   }
   const available = await stmt(db, 'SELECT id FROM categories WHERE id=? AND (active=1 OR id=?)', category, old?.category ?? '').first();
   if (!available) throw new ClientError('دسته هزینه غیرفعال است.');
   const evidence = await expensedEvidence(db, old, form);
+  const hasInvoice = evidence.invoices.length > 0;
+  if (!hasInvoice && (actor || amount > current.receipt_only_limit)) {
+    throw new ClientError('برای این مبلغ فاکتور یا پیش‌فاکتور تأییدشده را هم اضافه کنید.');
+  }
   const staged = [];
   try {
     for (const f of evidence.added) {
@@ -223,17 +277,32 @@ async function expense(request, db, bucket, user) {
     const fileArgs = [evidence.payment.key, JSON.stringify(evidence.invoices.map(f => f.key))];
     const evidenceStmts = evidence.added.map(f => stmt(db, 'INSERT INTO attachments(key,custodian,name,type,bytes,sha) VALUES(?,?,?,?,?,?)',
       f.key, target, f.name, f.type, f.bytes, f.sha));
+    const expenseId = old?.id ?? opId;
+    const centerFilter = `AND ((? IS NULL AND NOT EXISTS(SELECT 1 FROM cost_centers WHERE active=1))
+      OR (? IS NOT NULL AND (?=1 OR EXISTS(SELECT 1 FROM cost_centers c JOIN fund_centers f ON f.center=c.id
+        WHERE c.id=? AND c.active=1 AND f.custodian=?))))`;
+    const centerCheck = [centerId, centerId, Number(Boolean(centerId && old?.center === centerId)), centerId, target];
     const write = old
       ? stmt(db, `UPDATE expenses SET amount=?,date=?,category=?,description=?,method=?,reference=?,payment=?,invoices=?,
-          updated=?,actor=?,state='ready',rev=rev+1 WHERE id=? AND custodian=? AND rev=? AND cover_id IS NULL AND state<>'void'
+          center=?,center_code=?,center_name=?,updated=?,actor=?,last_operation=?,state='ready',rev=rev+1,
+          invoice_waiver_limit=CASE WHEN ?=1 THEN NULL ELSE (SELECT receipt_only_limit FROM settings WHERE id=1) END
+          WHERE id=? AND custodian=? AND actor=? AND rev=? AND cover_id IS NULL AND state<>'void'
           AND (?=1 OR ?<(SELECT ceiling FROM settings WHERE id=1))
-          AND EXISTS(SELECT 1 FROM categories WHERE id=? AND (active=1 OR id=?))`,
-        amount, day, category, description, method, reference, ...fileArgs, updated, user.email, old.id, target, rev, Number(actor), amount, category, old.category)
-      : stmt(db, `INSERT INTO expenses(id,custodian,amount,date,category,description,method,reference,payment,invoices,actor,created,updated)
-          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?=1 OR ?<(SELECT ceiling FROM settings WHERE id=1))
-          AND EXISTS(SELECT 1 FROM categories WHERE id=? AND active=1) ON CONFLICT(id) DO NOTHING`,
-        opId, target, amount, day, category, description, method, reference, ...fileArgs, user.email, updated, updated, Number(actor), amount, category);
-    const queries = [...evidenceStmts, write];
+          AND (?=1 OR (?=0 AND ?<=(SELECT receipt_only_limit FROM settings WHERE id=1)))
+          AND EXISTS(SELECT 1 FROM categories WHERE id=? AND (active=1 OR id=?)) ${centerFilter}`,
+        amount, day, category, description, method, reference, ...fileArgs, ...centerArgs, updated, user.email, opId, Number(hasInvoice),
+        expenseId, target, user.email, rev, Number(actor), amount, Number(hasInvoice), Number(actor), amount, category, old.category, ...centerCheck)
+      : stmt(db, `INSERT INTO expenses(id,custodian,amount,date,category,description,method,reference,payment,invoices,
+          center,center_code,center_name,actor,created,updated,last_operation,invoice_waiver_limit)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?=1 THEN NULL ELSE (SELECT receipt_only_limit FROM settings WHERE id=1) END
+          WHERE (?=1 OR ?<(SELECT ceiling FROM settings WHERE id=1))
+          AND (?=1 OR (?=0 AND ?<=(SELECT receipt_only_limit FROM settings WHERE id=1)))
+          AND EXISTS(SELECT 1 FROM categories WHERE id=? AND active=1) ${centerFilter} ON CONFLICT(id) DO NOTHING`,
+        opId, target, amount, day, category, description, method, reference, ...fileArgs, ...centerArgs, user.email, updated, updated, opId,
+        Number(hasInvoice), Number(actor), amount, Number(hasInvoice), Number(actor), amount, category, ...centerCheck);
+    const queries = [...evidenceStmts, write, ...coverWrites(db, {
+      id: crypto.randomUUID(), target, actor: user.email, created: updated, expenseId, operation: opId,
+    })];
     // A no-op from a concurrent change also removes newly staged metadata in this transaction.
     if (staged.length) {
       queries.push(stmt(db, `DELETE FROM attachments WHERE key IN (SELECT value FROM json_each(?))
@@ -242,11 +311,13 @@ async function expense(request, db, bucket, user) {
     }
     const result = await db.batch(queries);
     if (result[evidenceStmts.length].meta.changes !== 1) {
-      if (!old && await stmt(db, 'SELECT id FROM expenses WHERE id=? AND custodian=?', opId, target).first()) {
-        await bucket.delete(staged).catch(() => {});
-        return;
+      const alreadySaved = await stmt(db, 'SELECT id FROM expenses WHERE id=? AND custodian=? AND last_operation=?',
+        expenseId, target, opId).first();
+      if (alreadySaved) {
+        if (staged.length) await bucket.delete(staged).catch(() => {});
+        return expenseReceipt(db, expenseId, target, opId);
       }
-      throw new ClientError('سقف، دسته یا وضعیت هزینه تغییر کرده است. صفحه را تازه کنید.', 409);
+      throw new ClientError('سقف، دسته، مرکز یا وضعیت هزینه تغییر کرده است. صفحه را تازه کنید.', 409);
     }
   } catch (error) {
     if (staged.length) {
@@ -260,13 +331,19 @@ async function expense(request, db, bucket, user) {
     }
     throw error;
   }
+  return expenseReceipt(db, old?.id ?? opId, target, opId);
+}
+
+async function expenseReceipt(db, id, target, operation) {
+  const closed = await rows(stmt(db, 'SELECT id,number FROM covers WHERE custodian=? AND batch_id=? ORDER BY number', target, operation));
+  return { ok: true, id, closed };
 }
 
 async function voidExpense(db, user, input) {
   const target = await fund(db, user, input.fund);
   const outcome = await stmt(db, `UPDATE expenses SET state='void',rev=rev+1,updated=?
-    WHERE id=? AND custodian=? AND cover_id IS NULL AND state<>'void' AND rev=?`,
-  now(), uuid(input.id), target, integer(input.rev, 'نسخه هزینه', 1, 1e8)).run();
+    WHERE id=? AND custodian=? AND actor=? AND cover_id IS NULL AND state<>'void' AND rev=?`,
+  now(), uuid(input.id), target, user.email, integer(input.rev, 'نسخه هزینه', 1, 1e8)).run();
   if (outcome.meta.changes !== 1) throw new ClientError('این هزینه دیگر قابل لغو نیست.', 409);
 }
 
@@ -275,27 +352,7 @@ async function submitCover(db, user, input) {
   const id = uuid(input.id);
   const selected = Array.isArray(input.expenses) ? [...new Set(input.expenses.map(uuid))] : [];
   if (!selected.length || selected.length > 25) throw new ClientError('برای هر روکش ۱ تا ۲۵ هزینه آماده را انتخاب کنید.');
-  const selection = JSON.stringify(selected);
-  const result = await db.batch([
-    stmt(db, `INSERT INTO covers(id,custodian,actor,created,snapshot,total)
-      SELECT ?,?,?,?,json_object(
-        'company',(SELECT company FROM settings WHERE id=1),
-        'custodian',(SELECT name FROM members WHERE email=?),
-        'items',json_group_array(json_object('seq',e.seq,'date',e.date,'category',e.category,
-          'category_name',k.name,'amount',e.amount,'description',e.description,'method',e.method,'reference',e.reference,
-          'proof',json_object('key',p.key,'name',p.name,'type',p.type,'bytes',p.bytes),
-          'invoices',json((SELECT json_group_array(json_object('key',a.key,'name',a.name,'type',a.type,'bytes',a.bytes))
-            FROM json_each(e.invoices) j JOIN attachments a ON a.key=j.value))))
-      ),SUM(e.amount)
-      FROM expenses e JOIN categories k ON k.id=e.category JOIN attachments p ON p.key=e.payment
-      WHERE e.custodian=? AND e.state='ready' AND e.cover_id IS NULL AND e.id IN (SELECT value FROM json_each(?))
-      AND NOT EXISTS(SELECT 1 FROM covers WHERE id=?)
-      HAVING COUNT(*)=?`, id, target, user.email, now(), target, target, selection, id, selected.length),
-    stmt(db, `UPDATE expenses SET cover_id=?,rev=rev+1 WHERE custodian=? AND state='ready' AND cover_id IS NULL
-      AND id IN (SELECT value FROM json_each(?))
-      AND EXISTS(SELECT 1 FROM covers WHERE id=? AND custodian=? AND status='submitted')
-      AND NOT EXISTS(SELECT 1 FROM expenses WHERE cover_id=?)`, id, target, selection, id, target, id),
-  ]);
+  const result = await db.batch(coverWrites(db, { id, target, actor: user.email, created: now(), selected }));
   if (result[0].meta.changes === 1 && result[1].meta.changes === selected.length) return id;
   if (!result[0].meta.changes && await stmt(db, 'SELECT id FROM covers WHERE id=? AND custodian=?', id, target).first()) return id;
   throw new ClientError('وضعیت بعضی ردیف‌ها تغییر کرده است. فهرست هزینه‌ها را تازه کنید.', 409);
@@ -306,6 +363,7 @@ async function getCover(db, user, id) {
     FROM covers c LEFT JOIN members m ON m.email=c.reviewer WHERE c.id=?`, uuid(id)).first();
   if (!cover || (!finance(user) && cover.custodian !== user.email)) missing();
   cover.snapshot = parse(cover.snapshot);
+  cover.decisions = parse(cover.decisions);
   cover.snapshot.items.sort((a, b) => a.seq - b.seq);
   return cover;
 }
@@ -333,29 +391,41 @@ async function review(db, user, input) {
   const voucherNo = integer(input.number, 'شماره سند سپیدار', 1, 2147483647);
   const voucherDate = date(input.date);
   const items = cover.snapshot.items;
+  const decisions = reviewDecisions(input, items);
   if (items.some(item => item.date > voucherDate)) throw new ClientError('تاریخ سند باید برابر یا بعد از آخرین هزینه باشد.');
   const [configResult, custodianResult, mappingsResult] = await db.batch([
-    stmt(db, 'SELECT petty_code FROM settings WHERE id=1'),
+    stmt(db, 'SELECT petty_code,receivable_code FROM settings WHERE id=1'),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', cover.custodian),
     stmt(db, 'SELECT id,code,detail FROM categories WHERE id IN (SELECT value FROM json_each(?))',
       JSON.stringify([...new Set(items.map(item => item.category))])),
   ]);
   const pettyCode = configResult.results[0]?.petty_code;
+  const receivable = configResult.results[0]?.receivable_code;
+  const hasDebt = Object.keys(decisions).length > 0;
+  if (hasDebt && !receivable) throw new ClientError('کد معین مطالبات از تنخواه‌دار را در تنظیمات وارد کنید.');
   const pettyDetail = custodianResult.results[0]?.code;
   if (!pettyCode) throw new ClientError('کد معین تنخواه را در تنظیمات وارد کنید.');
   if (!pettyDetail) throw new ClientError('کد تفصیلی صاحب این تنخواه را در تنظیمات وارد کنید.');
   const mappings = new Map(mappingsResult.results.map(entry => [entry.id, entry]));
+  let debtTotal = 0;
   const lines = items.map(item => {
+    const center = item.center_code ? ' | مرکز هزینه ' + item.center_code : '';
+    const reason = decisions[item.seq];
+    if (reason) {
+      debtTotal += item.amount;
+      return { code: receivable, detail: pettyDetail, debit: item.amount * 10, credit: 0,
+        description: 'مطالبه از تنخواه‌دار بابت ' + item.description + center, reference: item.reference };
+    }
     const entry = mappings.get(item.category);
     if (!entry?.code) throw new ClientError('کد معین برای «' + item.category_name + '» در تنظیمات تعریف نشده است.');
     return { code: entry.code, detail: entry.detail, debit: item.amount * 10, credit: 0,
-      description: item.description, reference: item.reference };
+      description: item.description + center, reference: item.reference };
   });
   lines.push({ code: pettyCode, detail: pettyDetail, debit: 0, credit: cover.total * 10,
-    description: 'هزینه‌های روکش تنخواه ' + cover.seq, reference: '' });
+    description: 'هزینه‌های روکش تنخواه ' + (cover.number ?? cover.seq), reference: '' });
   const result = await db.batch([
-    stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,voucher_no=?,voucher_date=?,voucher=?
-      WHERE id=? AND status='submitted'`, user.email, reviewed, voucherNo, voucherDate, JSON.stringify(lines), cover.id),
+    stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,voucher_no=?,voucher_date=?,voucher=?,debt_total=?,decisions=?
+      WHERE id=? AND status='submitted'`, user.email, reviewed, voucherNo, voucherDate, JSON.stringify(lines), debtTotal, JSON.stringify(decisions), cover.id),
     stmt(db, `UPDATE settings SET next_no=MAX(next_no,?) WHERE id=1
       AND EXISTS(SELECT 1 FROM covers WHERE id=? AND status='approved' AND voucher_no=?)`, voucherNo + 1, cover.id, voucherNo),
   ]);
@@ -377,6 +447,18 @@ async function api(request, env, url) {
   const user = await signedInMember(request, db);
   if (request.method === 'GET') {
     if (path === '/api/state') return json(await state(db, user, url.searchParams.get('fund')));
+    if (path === '/api/catalog') {
+      requireFinance(user);
+      return json(await catalog(db));
+    }
+    const historyMatch = path.match(/^\/api\/expense-revisions\/([^/]+)$/);
+    if (historyMatch) {
+      const expenseId = uuid(historyMatch[1]);
+      const owner = await stmt(db, 'SELECT custodian FROM expenses WHERE id=?', expenseId).first();
+      if (!owner || (!finance(user) && owner.custodian !== user.email)) missing();
+      const versions = await rows(stmt(db, `SELECT rev,saved_at,actor,snapshot FROM expense_revisions WHERE expense=? ORDER BY rev DESC LIMIT 100`, expenseId));
+      return json(versions.map(v => ({ ...v, snapshot: parse(v.snapshot) })));
+    }
     if (path === '/api/history') return json(await history(db, user, url.searchParams));
     if (path.startsWith('/api/file/')) {
       const metadata = await stmt(db, 'SELECT * FROM attachments WHERE key=?', uuid(path.split('/')[3])).first();
@@ -399,13 +481,21 @@ async function api(request, env, url) {
   if (request.method !== 'POST') return json({ error: 'روش درخواست مجاز نیست.' }, 405);
 
   if (path === '/api/expense') {
-    await expense(request, db, env.BUCKET, user);
-    return json({ ok: true });
+    return json(await expense(request, db, env.BUCKET, user));
+  }
+  if (path === '/api/catalog') {
+    requireFinance(user);
+    if (Number(request.headers.get('content-length')) > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
+    const body = await request.text();
+    if (body.length > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
+    return json(await saveCatalog(db, parse(body)));
   }
   if (Number(request.headers.get('content-length')) > 65536) throw new ClientError('حجم درخواست بیش از حد مجاز است.', 413);
   const input = await request.json();
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ClientError('محتوای درخواست معتبر نیست.');
   switch (path) {
+    case '/api/centers': requireFinance(user); await costCenters(db, input); break;
+    case '/api/centers/assign': requireFinance(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
     case '/api/settings': await configure(db, user, input); break;
     case '/api/category': await category(db, user, input); break;
     case '/api/member': await member(db, user, input); break;
@@ -425,7 +515,7 @@ function html(body) {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'private, no-store',
     'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff',
   } });
 }

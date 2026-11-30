@@ -4,7 +4,8 @@ import { writeXls } from './xls.js';
 
 const methods = { transfer: 'حواله بانکی', paper: 'فیش کاغذی', card: 'کارتخوان', cash: 'نقدی' };
 const statuses = { submitted: 'در انتظار بررسی', approved: 'تأیید شده', returned: 'برگشت برای اصلاح' };
-const extension = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const extension = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' };
+const coverNumber = cover => cover.number ?? cover.seq;
 const encoder = new TextEncoder();
 
 function fileDisposition(mode, name) {
@@ -16,7 +17,7 @@ export async function sendFile(bucket, file, download) {
   if (!object) missing();
   return new Response(object.body, { headers: {
     'Content-Type': file.type, 'Content-Length': String(file.bytes), 'X-Content-Type-Options': 'nosniff',
-    'Content-Disposition': fileDisposition(download || file.type === 'application/pdf' ? 'attachment' : 'inline', file.name),
+    'Content-Disposition': fileDisposition(download || ['application/pdf', 'image/heic', 'image/heif'].includes(file.type) ? 'attachment' : 'inline', file.name),
     'Cache-Control': 'private, no-store',
   } });
 }
@@ -27,7 +28,7 @@ function evidenceLinks(item, bundled) {
     const href = bundled ? local : '/api/file/' + file.key;
     const label = index ? (item.invoices.length > 1 ? 'فاکتور ' + money(index) : 'فاکتور') : 'مدرک پرداخت';
     return '<a href="' + e(href) + '">' + label + '</a>';
-  }).join('، ');
+  }).join('، ') + (item.invoice_waiver_limit != null ? '<br><small>ثبت فقط با فیش، سقف مجاز ' + money(item.invoice_waiver_limit) + ' تومان</small>' : '');
 }
 
 function attachmentPath(item, file, index) {
@@ -38,11 +39,12 @@ function attachmentPath(item, file, index) {
 export function coverPage(cover, bundled = false) {
   const s = cover.snapshot;
   const items = s.items.map((item, i) =>
-    '<tr><td>' + money(i + 1) + '</td><td>' + e(item.date) + '</td><td>' + e(item.category_name) +
-    '</td><td>' + e(item.description) + '</td><td>' + e(methods[item.method]) + (item.reference ? '<br>' + e(item.reference) : '') +
+    '<tr><td>' + money(i + 1) + '</td><td>' + e(item.date) + (item.created ? '<br><small>ثبت ' + dateText(new Date(item.created)) + '</small>' : '') +
+    '</td><td>' + e(item.category_name) + (item.center_name ? '<br>' + e(item.center_name) + ' · ' + e(item.center_code) : '') +
+    '</td><td>' + e(item.description) + (cover.decisions?.[item.seq] ? '<br><strong>بدهی شخصی</strong> ' + e(cover.decisions[item.seq]) : '') + '</td><td>' + e(methods[item.method]) + (item.reference ? '<br>' + e(item.reference) : '') +
     '</td><td class="num">' + money(item.amount) + '</td><td>' + evidenceLinks(item, bundled) + '</td></tr>').join('');
   return `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-    <title>روکش تنخواه ${money(cover.seq)}</title><style>
+    <title>روکش تنخواه ${money(coverNumber(cover))}</title><style>
     *{box-sizing:border-box}body{background:#f1f6f4;color:#142d29;font:15px Tahoma,sans-serif;margin:0;padding:24px}
     main{max-width:940px;margin:auto;background:#fff;padding:32px;border:1px solid #d4e1dc;border-radius:14px}
     header{border-bottom:2px solid #276457;padding-bottom:14px;margin-bottom:20px}h1{font-size:26px;margin:6px 0 0}
@@ -56,10 +58,11 @@ export function coverPage(cover, bundled = false) {
     @page{size:A4;margin:12mm}@media print{body{padding:0;background:#fff}main{padding:0;border:0}table{width:100%;min-width:0}
     .print{display:none}.table{overflow:visible}tr{break-inside:avoid}a{text-decoration:none;color:inherit}thead{display:table-header-group}}
     </style>${bundled ? '' : '<script src="/print.js" defer></script>'}</head><body><main>${bundled ? '' : '<button type="button" class="print">چاپ یا ذخیره PDF</button>'}<header><small>${e(s.company || 'تنخواه لوفای')}</small>
-    <h1>روکش تنخواه شماره ${money(cover.seq)}</h1></header>
+    <h1>روکش تنخواه شماره ${money(coverNumber(cover))}</h1></header>
     <section><span>تنخواه‌دار <b>${e(s.custodian)}</b></span><span>تاریخ تحویل <b>${dateText(new Date(cover.created))}</b></span>
     <span>وضعیت <b>${statuses[cover.status]}</b></span>${cover.voucher_no ? '<span>سند سپیدار <b>' + money(cover.voucher_no) + '</b></span>' : ''}</section>
     ${cover.reason ? '<p>دلیل برگشت ' + e(cover.reason) + '</p>' : ''}
+    ${cover.debt_total ? '<p>بدهی شخصی ' + money(cover.debt_total) + ' تومان · هزینه پذیرفته‌شده ' + money(cover.total - cover.debt_total) + ' تومان</p>' : ''}
     <div class="table"><table><thead><tr><th>ردیف</th><th>تاریخ</th><th>دسته هزینه</th><th>شرح</th><th>پرداخت و مرجع</th><th>مبلغ (تومان)</th><th>ضمائم</th></tr></thead>
     <tbody>${items}</tbody><tfoot><tr><td colspan="5">جمع کل</td><td class="num">${money(cover.total)}</td><td>${money(s.items.reduce((n, i) => n + 1 + i.invoices.length, 0))} فایل</td></tr></tfoot></table></div>
     <footer><div class="sign">امضای تنخواه‌دار</div><div class="sign">بررسی حسابدار ${e(cover.reviewer_name || '')}</div><div class="sign">امضای تأییدکننده</div></footer>
@@ -137,13 +140,13 @@ export function downloadBundle(cover, bucket) {
   });
   return new Response(stream, { headers: {
     'Content-Type': 'application/zip', 'Cache-Control': 'private, no-store',
-    'Content-Disposition': fileDisposition('attachment', 'LUFAI_Petty_' + cover.seq + '.zip'),
+    'Content-Disposition': fileDisposition('attachment', 'LUFAI_Petty_' + coverNumber(cover) + '.zip'),
   } });
 }
 
 export function voucherFile(cover) {
   const allRows = [template.headers, ...parse(cover.voucher).map(line => [
-    template.kind, cover.voucher_no, cover.voucher_date, 'روکش تنخواه شماره ' + cover.seq,
+    template.kind, cover.voucher_no, cover.voucher_date.slice(-8), 'روکش تنخواه شماره ' + coverNumber(cover),
     line.code, line.detail, line.debit, line.credit, line.description, line.reference,
     '', template.entity, template.entityRef,
   ])];

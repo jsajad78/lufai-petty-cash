@@ -14,6 +14,18 @@ export async function localRuntime(mode) {
     }
   }
 
+  for (const [column, migration] of [['receipt_only_limit', '0002_mobile_petty_cash'], ['receivable_code', '0003_company_controls']]) {
+    if (db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name=?").get(column)) continue;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(await readFile('drizzle/' + migration + '.sql', 'utf8'));
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   function prepared(sql, values) {
     const statement = db.prepare(sql);
     const run = sql.trimStart().toUpperCase().startsWith('SELECT') ? () => ({ results: statement.all(...values), meta: { changes: 0 } })
