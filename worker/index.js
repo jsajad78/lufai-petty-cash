@@ -2,7 +2,7 @@ import assets from './assets.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { authRoute, signedInMember } from './auth.js';
 import { assignCenters, costCenters, reviewCenters, reviewDecisions, allocateCenters } from './company.js';
-import { assertSepidarCodes, catalog, ensureDefaultCatalog, manageCatalog, saveCatalog } from './accounts.js';
+import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, manageCatalog, saveCatalog } from './accounts.js';
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
@@ -28,7 +28,8 @@ async function fund(db, user, address) {
   return selected?.email ?? user.email;
 }
 
-async function state(db, user, address) {
+async function state(env, user, address) {
+  const db = env.DB;
   const target = await fund(db, user, address);
   const results = await db.batch([
     stmt(db, 'SELECT * FROM settings WHERE id=1'),
@@ -75,6 +76,7 @@ async function state(db, user, address) {
   const { receivable_code, ...activeConfig } = config[0];
   return {
     requests, reviewQueue, centers, assigned, followUp,
+    ledgerCustodians: finance(user) ? await ledgerCustodians(env) : undefined,
     accountCount: finance(user) ? (await stmt(db, 'SELECT COUNT(*) AS total FROM account_catalog WHERE archived=0').first()).total : undefined,
     user: { email: user.email, name: user.name, role: user.role }, target, today: dateText(new Date()),
     config: finance(user) ? activeConfig : {
@@ -170,12 +172,22 @@ async function approveMember(db, user, input) {
     SELECT email,name,actor_id,role FROM app_credentials WHERE email=?`, address).run();
 }
 
-async function setDetail(db, user, input) {
+async function setDetail(env, user, input) {
   requireFinance(user);
+  const db = env.DB;
   const target = await fund(db, user, input.fund);
   const account = code(input.code, 'کد تفصیلی تنخواه‌دار');
   const saved = await stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target).first();
   await assertSepidarCodes(db, [{ level: 'detail', code: account === saved?.code ? '' : account, label: 'تفصیلی تنخواه‌دار' }]);
+  if (input.ledger === true) {
+    const roster = await ledgerCustodians(env);
+    if (!roster.some(entry => entry.code === account)) missing();
+    const linked = await stmt(db, `INSERT INTO fund_details(custodian,code)
+      SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM fund_details WHERE code=? AND custodian<>?)
+      ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account, account, target).run();
+    if (!linked.meta.changes) throw new ClientError('این کد تفصیلی به تنخواه دیگری متصل شده است.', 409);
+    return;
+  }
   await stmt(db, `INSERT INTO fund_details(custodian,code) VALUES(?,?)
     ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account).run();
 }
@@ -397,11 +409,61 @@ async function voucherAccounts(db, cover, items = cover.snapshot.items) {
   };
 }
 
+function voucherLines(cover, items, fundAccount, expenseAccounts, centers) {
+  const lines = items.map(item => {
+    const account = expenseAccounts.get(item.seq);
+    const center = centers.get(item.seq)?.code ?? item.center_code;
+    return {
+      code: account.code, detail: account.detail, debit: item.amount * 10, credit: 0,
+      description: item.description + (center ? ' | مرکز هزینه ' + center : ''),
+      reference: item.reference,
+    };
+  });
+  lines.push({
+    ...fundAccount, debit: 0, credit: lines.reduce((sum, line) => sum + line.debit, 0),
+    description: 'هزینه‌های روکش تنخواه ' + (cover.number ?? cover.seq), reference: '',
+  });
+  return lines;
+}
+
+async function suggestedVoucher(db, cover, settings) {
+  const candidates = [settings.petty_code, settings.custodian_code, ...settings.categories.flatMap(entry => [entry.code, entry.detail])];
+  const valid = await rows(stmt(db, `SELECT level,code FROM account_catalog
+    WHERE archived=0 AND code IN (SELECT value FROM json_each(?))`, JSON.stringify([...new Set(candidates.filter(Boolean))])));
+  const active = new Set(valid.map(entry => entry.level + ':' + entry.code));
+  const issues = new Set();
+  const known = (level, value, label, required = true) => {
+    if (!value && !required) return '';
+    if (active.has(level + ':' + value)) return value;
+    issues.add(label);
+    return '';
+  };
+  const fundAccount = {
+    code: known('subsidiary', settings.petty_code, 'حساب معین تنخواه'),
+    detail: known('detail', settings.custodian_code, 'تفصیلی صاحب تنخواه'),
+  };
+  const mapped = new Map(settings.categories.map(entry => [entry.id, entry]));
+  const expenseAccounts = new Map();
+  const centers = new Map();
+  for (const item of cover.snapshot.items) {
+    const account = mapped.get(item.category);
+    const title = item.category === 'other' ? item.description : item.category_name;
+    expenseAccounts.set(item.seq, {
+      code: known('subsidiary', account?.code, 'معین «' + title + '»'),
+      detail: known('detail', account?.detail, 'تفصیلی «' + title + '»', false),
+    });
+    if (item.center_code) continue;
+    if (settings.centers.length === 1) centers.set(item.seq, settings.centers[0]);
+    if (settings.centers.length > 1) issues.add('مرکز هزینهٔ «' + item.description + '»');
+  }
+  return { lines: voucherLines(cover, cover.snapshot.items, fundAccount, expenseAccounts, centers), issues: [...issues] };
+}
+
 async function review(db, user, input) {
   requireFinance(user);
   const cover = await getCover(db, user, input.id);
   if (cover.status !== 'submitted') {
-    if (cover.status === input.action && cover.reviewer === user.email) return;
+    if (cover.status === input.action && cover.reviewer === user.email) return Boolean(cover.voucher);
     throw new ClientError('این روکش قبلاً بررسی شده است.', 409);
   }
   const reviewed = now();
@@ -434,6 +496,7 @@ async function review(db, user, input) {
   if (accepted.some(item => item.date > voucherDate)) throw new ClientError('تاریخ سند باید برابر یا بعد از آخرین هزینه پذیرفته‌شده باشد.');
   const saved = await voucherAccounts(db, cover, accepted);
   const supplied = input.sepidar ?? {};
+  const remember = supplied.remember !== false;
   const assigned = allocateCenters(saved.centers, accepted, input.cost_centers);
   const accountByRow = supplied.rows ?? {};
   if (!accountByRow || typeof accountByRow !== 'object' || Array.isArray(accountByRow) ||
@@ -456,25 +519,21 @@ async function review(db, user, input) {
     { level: 'subsidiary', code: pettyCode, label: 'معین تنخواه' },
     { level: 'detail', code: pettyDetail, label: 'تفصیلی صاحب تنخواه' },
   ];
-  const lines = accepted.map(item => {
-    const centerCode = assigned.get(item.seq)?.code ?? item.center_code;
-    const center = centerCode ? ' | مرکز هزینه ' + centerCode : '';
+  const expenseAccounts = new Map();
+  for (const item of accepted) {
     const chosen = accountByRow[item.seq];
     const fallback = mappings.get(item.category);
     const entry = {
       code: code(chosen?.code ?? fallback?.code, 'معین هزینه'),
       detail: code(chosen?.detail ?? fallback?.detail, 'تفصیلی هزینه'),
     };
-    if (!entry?.code) throw new ClientError('معین «' + item.category_name + '» را در بخش حساب‌های سپیدار انتخاب کنید.');
+    if (!entry.code) throw new ClientError('معین «' + item.category_name + '» را در بخش حساب‌های سپیدار انتخاب کنید.');
     usedCodes.push({ level: 'subsidiary', code: entry.code, label: 'معین دستهٔ ' + item.category_name },
       { level: 'detail', code: entry.detail, label: 'تفصیلی دستهٔ ' + item.category_name });
-    return { code: entry.code, detail: entry.detail, debit: item.amount * 10, credit: 0,
-      description: item.description + center, reference: item.reference };
-  });
-  lines.push({ code: pettyCode, detail: pettyDetail, debit: 0, credit: acceptedTotal * 10,
-    description: 'هزینه‌های روکش تنخواه ' + (cover.number ?? cover.seq), reference: '' });
+    expenseAccounts.set(item.seq, entry);
+  }
   await assertSepidarCodes(db, usedCodes);
-  const voucher = JSON.stringify(lines);
+  const voucher = JSON.stringify(voucherLines(cover, accepted, { code: pettyCode, detail: pettyDetail }, expenseAccounts, assigned));
   const allocations = JSON.stringify([...assigned].map(([seq, center]) => ({ seq, ...center })));
   const snapshot = JSON.stringify({ ...cover.snapshot, items: items.map(item => {
     const center = assigned.get(item.seq);
@@ -506,23 +565,24 @@ async function review(db, user, input) {
       FROM json_each(?) j WHERE e.seq=json_extract(j.value,'$.seq') AND e.cover_id=? AND ` + savedCover,
     allocations, cover.id, ...proof));
   }
-  if (pettyCode !== saved.petty_code) {
+  if (remember && pettyCode !== saved.petty_code) {
     writes.push(stmt(db, 'UPDATE settings SET petty_code=? WHERE id=1 AND petty_code=? AND ' + savedCover,
       pettyCode, saved.petty_code, ...proof));
   }
-  if (pettyDetail !== saved.custodian_code) {
+  if (remember && pettyDetail !== saved.custodian_code) {
     writes.push(stmt(db, `INSERT INTO fund_details(custodian,code) SELECT ?,? WHERE ` + savedCover +
       ' ON CONFLICT(custodian) DO UPDATE SET code=excluded.code WHERE fund_details.code=?',
     cover.custodian, pettyDetail, ...proof, saved.custodian_code));
   }
   const original = new Map(saved.categories.map(entry => [entry.id, entry]));
-  for (const mapping of categoryChanges) {
+  for (const mapping of remember ? categoryChanges : []) {
     const before = original.get(mapping.id);
     writes.push(stmt(db, 'UPDATE categories SET code=?,detail=? WHERE id=? AND code=? AND detail=? AND ' + savedCover,
       mapping.code, mapping.detail, mapping.id, before.code, before.detail, ...proof));
   }
   const result = await db.batch(writes);
   if (result[0].meta.changes !== 1) throw new ClientError('مرکز هزینه یا وضعیت روکش تغییر کرده است. بررسی را دوباره باز کنید.', 409);
+  return true;
 }
 
 async function api(request, env, url) {
@@ -540,7 +600,7 @@ async function api(request, env, url) {
   const user = await signedInMember(request, db);
   if (finance(user) && (path === '/api/state' || path.startsWith('/api/catalog'))) await ensureDefaultCatalog(env);
   if (request.method === 'GET') {
-    if (path === '/api/state') return json(await state(db, user, url.searchParams.get('fund')));
+    if (path === '/api/state') return json(await state(env, user, url.searchParams.get('fund')));
     if (path === '/api/catalog') {
       requireFinance(user);
       return json(await catalog(db, url.searchParams.has('all')));
@@ -574,8 +634,15 @@ async function api(request, env, url) {
       if (!cover.voucher) throw new ClientError('این روکش ردیف پذیرفته‌شده برای سند سپیدار ندارد.', 409);
       return voucherFile(cover);
     }
+    if (finance(user)) {
+      if (cover.status === 'submitted') {
+        cover.sepidar = await voucherAccounts(db, cover);
+        cover.posting = await suggestedVoucher(db, cover, cover.sepidar);
+      } else if (cover.voucher) {
+        cover.posting = { lines: parse(cover.voucher), issues: [] };
+      }
+    }
     delete cover.voucher;
-    if (finance(user) && cover.status === 'submitted') cover.sepidar = await voucherAccounts(db, cover);
     return json(cover);
   }
   if (request.method !== 'POST') return json({ error: 'روش درخواست مجاز نیست.' }, 405);
@@ -617,10 +684,13 @@ async function api(request, env, url) {
     case '/api/category': await category(db, user, input); break;
     case '/api/member': await member(db, user, input); break;
     case '/api/member/approve': await approveMember(db, user, input); break;
-    case '/api/detail': await setDetail(db, user, input); break;
+    case '/api/detail': await setDetail(env, user, input); break;
     case '/api/charge': await charge(db, user, input); break;
     case '/api/void': await voidExpense(db, user, input); break;
-    case '/api/review': await review(db, user, input); break;
+    case '/api/review': {
+      const issued = await review(db, user, input);
+      return json({ ok: true, ...(issued ? { xls_url: '/api/cover/' + input.id + '/xls' } : {}) });
+    }
     case '/api/cover': return json({ id: await submitCover(db, user, input) });
     default: missing();
   }

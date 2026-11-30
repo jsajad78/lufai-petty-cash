@@ -13,7 +13,10 @@ export default {
     "اقلام سند حسابداري شماره پيگيري",
     "اقلام سند حسابداري تاريخ پيگيري",
     "IssueEntityName",
-    "IssueEntityRef"
+    "IssueEntityRef",
+    "اقلام سند حسابداري ارز",
+    "اقلام سند حسابداري مبلغ ارز",
+    "اقلام سند حسابداري نرخ ارز"
   ],
   "kind": "VoucherItem",
   "entity": "SG.Accounting.VoucherManagement.Common.DsVoucher, SG.Accounting.VoucherManagement.Common, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",

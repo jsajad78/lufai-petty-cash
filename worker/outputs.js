@@ -149,7 +149,7 @@ export function voucherFile(cover) {
   const allRows = [template.headers, ...parse(cover.voucher).map(line => [
     template.kind, cover.voucher_no, cover.voucher_date, 'روکش تنخواه شماره ' + coverNumber(cover),
     line.code, line.detail, line.debit, line.credit, line.description, line.reference,
-    '', template.entity, template.entityRef,
+    '', template.entity, template.entityRef, '', '', '',
   ])];
   return new Response(writeXls(template.sheet, allRows), { headers: {
     'Content-Type': 'application/vnd.ms-excel', 'Cache-Control': 'private, no-store',

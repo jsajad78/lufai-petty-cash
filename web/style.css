@@ -379,3 +379,32 @@ label.auth-field input{height:43px;border-color:#dfd2df;background:#fdfbfc}
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.posting-preview .table-scroll {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.posting-preview td:first-child {
+  min-width: 130px;
+  overflow-wrap: anywhere;
+}
+.posting-preview summary {
+  cursor: pointer;
+}
+.posting-preview ul {
+  margin-block: 8px 0;
+  padding-inline-start: 22px;
+}
+
+.draft-credit-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 10px;
+}
+
+.expense-category-fields {
+  display: grid;
+  gap: 8px;
+}

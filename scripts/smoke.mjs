@@ -84,6 +84,9 @@ try {
     { level: 'general', code: '70', name: 'هزینه‌ها', parent: '' },
     { level: 'subsidiary', code: '7010', name: 'ملزومات', parent: '70' },
     { level: 'detail', code: '701001', name: 'ملزومات اداری', parent: '' },
+    { level: 'subsidiary', code: '7011', name: 'هزینه آزمایشی جایگزین', parent: '70' },
+    { level: 'detail', code: '001002', name: 'تفصیلی آزمایشی جایگزین', parent: '' },
+    { level: 'subsidiary', code: '1011', name: 'تنخواه آزمایشی جایگزین', parent: '10' },
   ]));
   check(chart.status === 200, 'فهرست کدهای سپیدار ذخیره می‌شود');
 
@@ -194,16 +197,47 @@ try {
 
   const beforeReview = await json(await accountant('GET', '/api/cover/' + firstCover.body.id));
   const expenseSeq = beforeReview.body.snapshot.items[0].seq;
+  const proposal = beforeReview.body.posting;
+  check(proposal.lines.length === 2 && proposal.lines[0].code === '7010' &&
+    proposal.lines[0].debit === 3000000 && proposal.lines[1].credit === 3000000 &&
+    proposal.lines[1].code === '1010' && proposal.lines[1].detail === '1010001',
+    'روکش تحویل‌شده بلافاصله سند پیشنهادی متوازن به ریال دارد');
+  check(proposal.issues.some(issue => issue.includes('مرکز هزینه')) && beforeReview.body.voucher_no == null,
+    'پیش‌نویس پیش از تأیید مرکز ناقص را نشان می‌دهد و شماره سند نمی‌گیرد');
+  const custodianCover = await json(await custodian('GET', '/api/cover/' + firstCover.body.id));
+  check(custodianCover.body.posting === undefined && custodianCover.body.sepidar === undefined,
+    'پیش‌نویس و کدینگ فقط برای حسابدار نمایش داده می‌شوند');
   const review = { id: firstCover.body.id, action: 'approved', number: 1, date: today };
   check((await json(await accountant('POST', '/api/review', review))).status === 400,
     'وقتی چند مرکز مجاز است، حسابدار مرکز هزینه را تعیین می‌کند');
-  const approved = await json(await accountant('POST', '/api/review', {
+  const draft = {
     ...review, cost_centers: { [expenseSeq]: secondCenter.id },
+    sepidar: { remember: false, petty_code: '1011', custodian_code: '001002',
+      rows: { [expenseSeq]: { code: '7011', detail: '' } } },
+  };
+  const invalidDraft = await json(await accountant('POST', '/api/review', {
+    ...draft, sepidar: { ...draft.sepidar, petty_code: '990123' },
   }));
-  check(approved.status === 200, 'حسابدار روکش را تأیید می‌کند');
+  check(invalidDraft.status === 409, 'کد معین نامعتبر در سند ویرایش‌شده پذیرفته نمی‌شود');
+  const approved = await json(await accountant('POST', '/api/review', draft));
+  const downloadPath = '/api/cover/' + firstCover.body.id + '/xls';
+  check(approved.status === 200 && approved.body.xls_url === downloadPath,
+    'ثبت سند ویرایش‌شده لینک دریافت XLS را همان لحظه برمی‌گرداند');
+  const repeat = await json(await accountant('POST', '/api/review', draft));
+  check(repeat.body.xls_url === downloadPath, 'ارسال دوباره همان تأیید به فایل سند ثبت‌شده می‌رسد');
   const approvedCover = await json(await accountant('GET', '/api/cover/' + firstCover.body.id));
   check(approvedCover.body.status === 'approved' && approvedCover.body.voucher_date === today, 'تاریخ سند روی روکش ثبت می‌شود');
   check(approvedCover.body.snapshot.items[0].center_code === secondCenter.code, 'مرکز تأییدشده همراه روکش بایگانی می‌شود');
+  check(approvedCover.body.posting.lines[0].description.includes(secondCenter.code) && approvedCover.body.posting.issues.length === 0,
+    'پس از تأیید، ردیف سند ثبت‌شده همراه روکش نمایش داده می‌شود');
+  const finalLines = approvedCover.body.posting.lines;
+  check(finalLines[0].code === '7011' && finalLines[0].detail === '' &&
+    finalLines[1].code === '1011' && finalLines[1].detail === '001002',
+    'ویرایش معین بدهکار، معین بستانکار و تفصیلی در سند نهایی ثبت می‌شود');
+  state = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent(custodianEmail)));
+  check(state.body.config.petty_code === '1010' && state.body.detail === '1010001' &&
+    state.body.categories.find(c => c.id === categoryId).code === '7010',
+    'ویرایش یک سند تنظیمات پیش‌فرض حساب‌های تنخواه و هزینه را تغییر نمی‌دهد');
   const approvedExpense = await json(await custodian('GET', '/api/state'));
   check(approvedExpense.body.expenses[0].center_code === secondCenter.code, 'مرکز تأییدشده در گردش همان هزینه دیده می‌شود');
   const hiddenVoucher = await custodian('GET', '/api/cover/' + firstCover.body.id + '/xls');
@@ -213,6 +247,10 @@ try {
   const xlsBytes = Buffer.from(await xls.arrayBuffer());
   const encodedDate = Buffer.from(today.split('').join('\0'), 'latin1');
   check(xls.status === 200 && xlsBytes.includes(encodedDate), 'فایل سپیدار تاریخ کامل سند را دارد');
+  const headerBytes = name => Buffer.from(name, 'utf16le');
+  check(['اقلام سند حسابداري ارز', 'اقلام سند حسابداري مبلغ ارز', 'اقلام سند حسابداري نرخ ارز']
+    .every(name => xlsBytes.includes(headerBytes(name))),
+    'خروجی XLS سه ستون ارزی الگوی سپیدار را هم دارد');
 
   const bundle = await accountant('GET', '/api/cover/' + firstCover.body.id + '/bundle');
   const zipBytes = Buffer.from(await bundle.arrayBuffer());
@@ -232,6 +270,10 @@ try {
   }));
   const secondSnapshot = await json(await accountant('GET', '/api/cover/' + secondCover.body.id));
   const secondSeq = secondSnapshot.body.snapshot.items[0].seq;
+  check(secondSnapshot.body.posting.lines[0].code === '' &&
+    secondSnapshot.body.posting.lines[0].description.includes(firstCenter.code) &&
+    secondSnapshot.body.posting.issues.some(issue => issue.startsWith('معین')),
+    'پیش‌نویس مرکز یکتا را پیشنهاد می‌دهد و حساب نامشخص را خالی نشان می‌دهد');
   const coding = { rows: { [secondSeq]: { code: '7010', detail: '701001' } } };
   const duplicate = await json(await accountant('POST', '/api/review', {
     id: secondCover.body.id, action: 'approved', number: 1, date: today, sepidar: coding,
@@ -272,6 +314,25 @@ try {
     id: randomUUID(), fund: custodianEmail, amount: 1000, date: '1500/01/01', method: 'cash', reference: '',
   }));
   check(badDate.status === 400, 'تاریخ نامعتبر با پاسخ ۴۰۰ رد می‌شود');
+
+  await owner('POST', '/api/settings', { auto_cover_balance: 900000 });
+  const auto = await addExpense(25000);
+  const autoId = auto.body.closed?.[0]?.id;
+  check(auto.status === 200 && Boolean(autoId), 'رسیدن به حد مانده روکش خودکار می‌سازد');
+  const automaticCover = await json(await accountant('GET', '/api/cover/' + autoId));
+  check(automaticCover.body.status === 'submitted' && automaticCover.body.posting.lines[0].debit === 250000,
+    'روکش خودکار هم بلافاصله سند پیشنهادی دارد');
+
+  env.ZARYAAL_LEDGER_PETTY_DETAILS = JSON.stringify(['001002', '1010001', 'not-in-chart']);
+  const settingsRoster = await json(await owner('GET', '/api/state'));
+  check(settingsRoster.body.ledgerCustodians.length === 2 &&
+    settingsRoster.body.ledgerCustodians.some(item => item.code === '001002'),
+    'فهرست تنخواه‌داران دفاتر از تفصیلی‌های فعال سپیدار خوانده می‌شود');
+  const custodianRoster = await json(await custodian('GET', '/api/state'));
+  check(custodianRoster.body.ledgerCustodians === undefined, 'فهرست تنخواه‌داران دفاتر برای حسابدار نمایش داده می‌شود');
+  const linked = await json(await accountant('POST', '/api/detail', { fund: custodianEmail, code: '001002', ledger: true }));
+  const duplicateLink = await json(await owner('POST', '/api/detail', { fund: ownerEmail, code: '001002', ledger: true }));
+  check(linked.status === 200 && duplicateLink.status === 409, 'تفصیلی دفاتر به تنخواه وصل می‌شود و اتصال تکراری رد می‌شود');
 
   console.log('\n' + passed + ' بررسی با موفقیت انجام شد.');
 } catch (error) {

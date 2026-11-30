@@ -51,7 +51,11 @@ export async function ensureDefaultCatalog(env) {
   const db = env.DB;
   const chartId = 'zaryaal-initial-chart';
   const mappingId = 'zaryaal-petty-mappings-v1';
-  if (await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', mappingId).first()) return;
+  const existing = await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', mappingId).first();
+  if (existing) {
+    await ensurePettyCategories(env);
+    return;
+  }
   const writes = [];
   if (!await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', chartId).first()) {
     const encoded = Object.keys(env).filter(key => /^ZARYAAL_ACCOUNT_SEED_\d{2}$/.test(key))
@@ -83,6 +87,35 @@ export async function ensureDefaultCatalog(env) {
     stmt(db, 'INSERT INTO catalog_seed(id) VALUES(?) ON CONFLICT(id) DO NOTHING', mappingId),
   );
   await db.batch(writes);
+  await ensurePettyCategories(env);
+}
+
+async function ensurePettyCategories(env) {
+  if (!env.ZARYAAL_LEDGER_PETTY_DETAILS) return;
+  const db = env.DB;
+  const marker = 'zaryaal-petty-expense-categories-v1';
+  if (await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', marker).first()) return;
+  // The 6112 series contains operating expenses. The two 6212 accounts
+  // below also appear on vouchers with petty cash in the 1405 ledger.
+  await db.batch([
+    stmt(db, `INSERT OR IGNORE INTO categories(id,name,code,detail,active)
+      SELECT 'sepidar-'||a.code,a.name,a.code,'',1 FROM account_catalog a
+      WHERE a.level='subsidiary' AND a.archived=0 AND (a.code GLOB '6112[0-9][0-9]' OR a.code IN ('621201','621203'))
+        AND NOT EXISTS(SELECT 1 FROM categories c WHERE c.code=a.code)
+        AND NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?)
+      ORDER BY a.code`, marker),
+    stmt(db, 'INSERT OR IGNORE INTO catalog_seed(id) VALUES(?)', marker),
+  ]);
+}
+
+export async function ledgerCustodians(env) {
+  if (!env.ZARYAAL_LEDGER_PETTY_DETAILS) return [];
+  const configured = JSON.parse(env.ZARYAAL_LEDGER_PETTY_DETAILS);
+  if (!Array.isArray(configured)) throw new Error('Invalid petty cash ledger roster configuration');
+  const keys = JSON.stringify(configured.map(entry => code(entry, 'کد تفصیلی تنخواه‌دار', true)));
+  return rows(stmt(env.DB, `SELECT a.code,a.name FROM account_catalog a
+    WHERE a.level='detail' AND a.archived=0 AND a.code IN (SELECT value FROM json_each(?))
+    ORDER BY a.name,a.code`, keys));
 }
 
 export function catalog(db, includeArchived) {

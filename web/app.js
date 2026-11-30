@@ -258,8 +258,9 @@ function sepidarAction(cover, compact = false) {
       'primary' + (compact ? ' compact' : ''), 'download') : '<span class="sub">سند شماره ' + fm(cover.voucher_no) + '</span>';
   }
   if (cover.status === 'submitted') {
-    return canFinance() ? btn('بررسی و ساخت سند سپیدار', 'approve', 'primary' + (compact ? ' compact' : ''),
-      'check', 'data-id="' + cover.id + '"') : '<span class="sub">در انتظار تأیید حسابدار</span>';
+    return canFinance() ? btn('ویرایش سند و دریافت XLS', 'approve', 'primary' + (compact ? ' compact' : ''),
+      'check', 'data-id="' + cover.id + '"') :
+      '<span class="sub">در انتظار تأیید حسابدار</span>';
   }
   return '<span class="sub">' + (cover.status === 'approved' ? 'بدون ردیف پذیرفته‌شده' : 'در انتظار اصلاح روکش') + '</span>';
 }
@@ -331,7 +332,7 @@ function accountingSettings() {
       '</bdi></td><td><bdi>' + escape(c.detail || '—') + '</bdi></td><td>' + (c.active ? 'فعال' : 'غیرفعال') + '</td><td>' +
       btn('ویرایش', 'category', 'secondary compact', '', 'data-id="' + escape(c.id) + '" aria-label="ویرایش ' + escape(c.name) + '"') +
       '</td></tr>').join('')), btn('افزودن دسته', 'category', 'secondary compact', 'plus'));
-  return general + fundDetailsPanel() + cats + catalogPanel();
+  return general + ledgerCustodiansPanel() + fundDetailsPanel() + cats + catalogPanel();
 }
 
 function peopleSettings() {
@@ -345,6 +346,33 @@ function peopleSettings() {
     escape(roles[m.role]) + '</td></tr>').join('')) +
     '<p class="inline-note">برای ورود همکار جدید، دسترسی او را در بخش اشتراک‌گذاری سایت هم فعال کنید.</p>',
     btn('افزودن همکار', 'member', 'secondary compact', 'plus'));
+}
+
+function ledgerCustodiansPanel() {
+  const roster = state.ledgerCustodians ?? [];
+  if (!roster.length) return '';
+  const fundsByDetail = new Map(state.members.filter(member => member.detail).map(member => [member.detail, member]));
+  const rows = roster.map(entry => {
+    const member = fundsByDetail.get(entry.code);
+    return '<tr><td>' + escape(entry.name) + '</td><td><bdi>' + escape(entry.code) + '</bdi></td><td>' +
+      (member ? escape(member.name) : 'آماده اتصال') + '</td><td>' + (member ? '' :
+        btn('اتصال به تنخواه اپ', 'link-ledger-custodian', 'secondary compact', '',
+          'data-id="' + escape(entry.code) + '" aria-label="اتصال حساب ' + escape(entry.name) + '"')) + '</td></tr>';
+  }).join('');
+  return section('تنخواه‌دارهای دفاتر ۱۴۰۵', table(['تنخواه‌دار', 'کد تفصیلی سپیدار', 'تنخواه متصل', ''], rows),
+    '', 'برای استفاده از کد در سند، آن را به تنخواه همان شخص در برنامه متصل کنید.');
+}
+
+function linkLedgerCustodian(code) {
+  const entry = state.ledgerCustodians?.find(row => row.code === code);
+  if (!entry) return;
+  const funds = state.members.filter(member => member.role === 'custodian' || member.role === 'owner');
+  showDialog('اتصال تفصیلی به تنخواه', '<form data-form="ledger-link" data-id="' + escape(entry.code) +
+    '"><p class="sub">' + escape(entry.name) + ' · <bdi>' + escape(entry.code) + '</bdi></p>' +
+    field('تنخواه این شخص در برنامه', select('member_fund', funds.map(member => [
+      member.email, member.name + (member.detail ? ' · ' + member.detail : ''),
+    ]), '', 'انتخاب تنخواه'), 'کد تفصیلی تنخواه انتخاب‌شده با این کد به‌روز می‌شود.') +
+    submitRow('ذخیره اتصال') + '</form>');
 }
 
 function fundDetailsPanel() {
@@ -612,13 +640,26 @@ function expenseForm(row) {
     '" data-invoices="' + Number(Boolean(row?.invoice_files.length)) + '"><div class="expense-balance">مانده قابل مصرف <b>' +
     fm(available) + ' تومان</b></div><div class="form-grid"><div class="wide expense-amount">' +
     field('مبلغ هزینه (تومان)', num('amount', row?.amount)) + '<p data-expense-rule aria-live="polite"></p></div>' +
-    field('دسته هزینه', select('category', all, row?.category, 'انتخاب دسته')) + field('تاریخ وقوع هزینه', dateInput(row?.date || state.today)) +
+    '<div class="expense-category-fields">' + (all.length > 12 ?
+      field('جست‌وجوی دسته', input('categorySearch', '', 'type="search" placeholder="مثلاً پیک یا پذیرایی"')) : '') +
+    field('دسته هزینه', select('category', all, row?.category, 'انتخاب دسته')) + '</div>' +
+    field('تاریخ وقوع هزینه', dateInput(row?.date || state.today)) +
     '<div class="wide evidence-grid">' + first + second + '</div><small class="wide evidence-format">تصویر یا PDF، حداکثر ۴ مگابایت برای هر فایل</small>' +
     field('روش پرداخت', select('method', Object.entries(pay), row?.method || 'transfer')) +
     field('شماره پیگیری پرداخت', input('reference', row?.reference, 'maxlength="100"'), 'برای انتقال بانکی الزامی است.') +
     field('بابت چه خریدی بود؟', area('description', row?.description), 'شرح روشن خرید یا پرداخت را بنویسید.', true) + '</div>' + submitRow('ذخیره هزینه') + '</form>');
   const form = dialogBody.querySelector('form');
   connectEvidence(form);
+  form.elements.categorySearch?.addEventListener('input', event => {
+    const normalized = value => value.trim().toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک');
+    const query = normalized(event.target.value);
+    const picker = form.elements.category;
+    const current = picker.value;
+    const filtered = all.filter(([key, name]) => key === current || normalized(name).includes(query));
+    picker.innerHTML = select('category', filtered, current, filtered.length ? 'انتخاب دسته' : 'دسته‌ای پیدا نشد')
+      .replace(/^<select[^>]*>|<\/select>$/g, '');
+  });
+
   const update = () => {
     const amount = enteredAmount(form.elements.amount.value);
     const { ceiling, receipt_only_limit: only, auto_cover_balance: auto } = state.config;
@@ -683,9 +724,11 @@ async function showCover(id) {
   const print = '<a class="btn secondary" href="' + url + '/print" target="_blank" rel="noopener">' + icon('print') + 'روکش چاپی</a>';
   const archives = '<div class="actions">' + print + link('روکش و ضمائم (ZIP)', url + '/bundle', 'secondary', 'download') +
     (canFinance() && c.status === 'submitted' ? btn('برگشت برای اصلاح', 'return', 'danger', '', 'data-id="' + c.id + '"') : '') + '</div>';
-  const output = '<section class="cover-voucher"><div><h3>سند حسابداری سپیدار</h3>' +
-    (c.voucher_no ? '<p class="sub">سند شماره ' + fm(c.voucher_no) + '</p>' : '') + '</div>' +
-    sepidarAction(c) + '</section>';
+  const title = c.status === 'submitted' && c.posting ? 'سند پیشنهادی سپیدار' : 'سند حسابداری سپیدار';
+  const output = '<section class="cover-voucher"><div><h3>' + title + '</h3>' +
+    (c.voucher_no ? '<p class="sub">سند شماره ' + fm(c.voucher_no) + '</p>' :
+      (c.posting ? '<p class="sub">فایل XLS پس از تأیید حسابدار آماده می‌شود.</p>' : '')) + '</div>' +
+    sepidarAction(c) + '</section>' + (c.posting ? postingPreview(c.posting) : '');
   showDialog('روکش تنخواه شماره ' + fm(coverNumber(c)), '<div class="stack"><div class="cover-meta">' + badge(c.status) + '<b>' + fm(c.total) +
     ' تومان</b><span>' + escape(c.snapshot.custodian) + '</span><span>' + chron(c.created) + '</span></div>' +
     (c.balance_at_close != null ? '<p class="sub">بستن خودکار در مانده ' + fm(c.balance_at_close) + ' تومان</p>' : '') +
@@ -696,96 +739,107 @@ async function showCover(id) {
     (c.reason ? '<p class="callout alert">دلیل برگشت ' + escape(c.reason) + '</p>' : '') + output + archives + docs + '</div>');
 }
 
-function reviewAccountFields(mapped) {
-  const active = new Set(accounts.filter(row => !row.archived).map(row => row.level + ':' + row.code));
-  const known = (level, value) => active.has(level + ':' + value);
-  const required = (name, level) => accountPicker(name, '', level).replace('<select ', '<select required ');
-  const main = [
-    !known('subsidiary', mapped.petty_code) ? field('معین تنخواه', required('review_petty', 'subsidiary')) : '',
-    !known('detail', mapped.custodian_code) ? field('تفصیلی صاحب تنخواه', required('review_custodian', 'detail')) : '',
-  ].join('');
-  const categories = mapped.categories.filter(c => c.id !== 'other').map(c => {
-    const chooseCode = !known('subsidiary', c.code);
-    const chooseDetail = c.detail && !known('detail', c.detail);
-    if (!chooseCode && !chooseDetail) return '';
-    return '<div class="wide form-grid" data-review-category="' + escape(c.id) + '">' +
-      (chooseCode ? field('معین هزینه «' + escape(c.name) + '»', required('review_category_code', 'subsidiary'), '', true) : '') +
-      (chooseDetail ? field('تفصیلی هزینه «' + escape(c.name) + '»', accountPicker('review_category_detail', '', 'detail'),
-        'برای خالی‌گذاشتن تفصیلی، همین گزینهٔ اول را نگه دارید.', true) : '') + '</div>';
-  }).join('');
-  return main || categories ? '<section class="wide cover-voucher-mapping" data-voucher-mapping><h3>تکمیل حساب‌های سپیدار</h3>' +
-    '<p class="sub">کدهای انتخابی برای سند این روکش و روکش‌های بعدی ذخیره می‌شوند.</p><div class="form-grid">' +
-    main + categories + '</div></section>' : '';
+function postingPreview(posting) {
+  const displayAmount = amount => amount ? fm(amount) : '—';
+  const entries = posting.lines.map(line => '<tr><td>' + escape(line.description) + '</td><td><bdi>' +
+    escape(line.code || '—') + '</bdi></td><td><bdi>' + escape(line.detail || '—') +
+    '</bdi></td><td class="amount">' + displayAmount(line.debit) + '</td><td class="amount">' +
+    displayAmount(line.credit) + '</td></tr>').join('');
+  const balance = posting.lines.reduce((sum, line) => sum + line.debit, 0);
+  const issues = posting.issues.length ? '<details class="callout alert"><summary>' +
+    'موارد لازم برای تأیید (' + fm(posting.issues.length) + ')</summary><ul>' +
+    posting.issues.map(issue => '<li>' + escape(issue) + '</li>').join('') + '</ul></details>' : '';
+  return '<div class="posting-preview stack">' + issues + table(['شرح', 'معین', 'تفصیلی', 'بدهکار (ریال)', 'بستانکار (ریال)'], entries) +
+    '<p class="sub">جمع هر طرف سند <strong>' + fm(balance) + ' ریال</strong></p></div>';
+}
+
+function draftAccountField(label, name, level, value, active, required = true) {
+  const saved = active.get(level + ':' + value);
+  const help = '<span data-account-title>' + escape(saved?.name ?? (required ? 'کد یا نام حساب را جست‌وجو کنید.' : 'اختیاری')) + '</span>';
+  return field(label, input(name, saved?.code ?? '', 'list="voucher-' + level + '" data-draft-account="' + level +
+    '" autocomplete="off" maxlength="32"' + (required ? ' required' : '')), help);
 }
 
 async function reviewForm(id, action) {
-  const approve = action === 'approved';
-  let cover;
-  if (approve) {
-    const [current, catalog] = await Promise.all([api('cover/' + id), api('catalog')]);
-    if (!current.sepidar) { await showCover(id); return; }
-    cover = current;
-    accounts = catalog;
-    accountsLoaded = true;
-    refreshAccountPickers();
+  if (action === 'returned') {
+    showDialog('برگشت روکش برای اصلاح', '<form data-form="review" data-id="' + id +
+      '" data-decision="returned">' + field('دلیل برگشت به تنخواه‌دار', area('reason')) +
+      submitRow('برگشت برای اصلاح', btn('بازگشت به روکش', 'show-cover', 'secondary', '', 'data-id="' + id + '"')) + '</form>');
+    return;
   }
-  const reviewRows = cover ? '<fieldset class="wide review-decisions"><legend>هزینه‌ها و مدارک</legend>' +
-    cover.snapshot.items.map(r => reviewExpense(r, cover.sepidar)).join('') + '</fieldset>' : '';
-  showDialog(approve ? 'بررسی روکش' : 'برگشت روکش برای اصلاح', '<form data-form="review" data-id="' + id +
-    '" data-decision="' + action + '"><div class="form-grid">' + (approve
-      ? '<div class="wide form-grid" data-voucher-fields>' + reviewAccountFields(cover.sepidar) +
-        field('شماره سند سپیدار', num('number', cover.sepidar.next_no), 'شماره را با دفتر سپیدار تطبیق دهید.') +
-        field('تاریخ شمسی سند', dateInput(state.today)) + '</div>' + reviewRows
-      : field('دلیل برگشت به تنخواه‌دار', area('reason'), '', true)) + '</div>' + submitRow(approve ? 'تأیید و ساخت سند سپیدار' : 'برگشت برای اصلاح',
+  const [cover, catalog] = await Promise.all([api('cover/' + id), api('catalog')]);
+  if (!cover.sepidar) { await showCover(id); return; }
+  accounts = catalog;
+  accountsLoaded = true;
+  refreshAccountPickers();
+  const active = new Map(catalog.filter(row => !row.archived).map(row => [row.level + ':' + row.code, row]));
+  const pickers = ['subsidiary', 'detail'].map(level => '<datalist id="voucher-' + level + '">' +
+    catalog.filter(row => row.level === level && !row.archived).map(row =>
+      '<option value="' + escape(row.code) + '" label="' + escape(row.name) + '"></option>').join('') + '</datalist>').join('');
+  const settings = cover.sepidar;
+  const reviewRows = '<fieldset class="wide review-decisions"><legend>بدهکار · هزینه‌های روکش</legend>' +
+    cover.snapshot.items.map(row => reviewExpense(row, settings, active)).join('') + '</fieldset>';
+  const fund = '<section class="wide cover-voucher-mapping"><div class="draft-credit-heading"><h3>بستانکار · تنخواه</h3>' +
+    '<b data-draft-credit>' + fm(cover.total * 10) + ' ریال</b></div><div class="form-grid">' +
+    draftAccountField('معین تنخواه', 'review_petty', 'subsidiary', settings.petty_code, active) +
+    draftAccountField('تفصیلی صاحب تنخواه', 'review_custodian', 'detail', settings.custodian_code, active) +
+    '</div></section>';
+  const voucherFields = '<div class="wide form-grid" data-voucher-fields>' +
+    field('شماره سند سپیدار', num('number', settings.next_no), 'شماره را با دفتر سپیدار تطبیق دهید.') +
+    field('تاریخ شمسی سند', dateInput(state.today)) + fund + '</div>';
+  showDialog('پیش‌نویس سند سپیدار', '<form data-form="review" data-id="' + id + '" data-decision="approved">' +
+    pickers + '<div class="form-grid">' + voucherFields + reviewRows + '</div>' + submitRow('ثبت سند و دریافت فایل سپیدار',
       btn('بازگشت به روکش', 'show-cover', 'secondary', '', 'data-id="' + id + '"')) + '</form>');
-  if (approve) {
-    const form = dialogBody.querySelector('form');
-    form.addEventListener('change', event => {
-      if (event.target.name !== 'flag') return;
-      const reason = form.elements['reason-' + event.target.value];
-      reason.disabled = !event.target.checked;
-      reason.required = event.target.checked;
-      reason.closest('label').hidden = !event.target.checked;
-      const fields = event.target.closest('[data-expense-review]').querySelector('[data-row-accounts]');
-      fields.hidden = event.target.checked;
-      for (const picker of fields.querySelectorAll('select')) picker.disabled = fields.hidden;
-      const flagged = new Set([...form.querySelectorAll('[name=flag]:checked')].map(box => box.value));
-      const accepted = cover.snapshot.items.filter(item => !flagged.has(String(item.seq)));
-      form.querySelector('[data-voucher-fields]').hidden = !accepted.length;
-      for (const input of form.querySelectorAll('[data-voucher-fields] input, [data-voucher-fields] select')) input.disabled = !accepted.length;
-      const included = new Set(accepted.map(item => item.category));
-      for (const group of form.querySelectorAll('[data-review-category]')) {
-        group.hidden = !included.has(group.dataset.reviewCategory);
-        for (const select of group.querySelectorAll('select')) select.disabled = group.hidden;
-      }
-      const mapping = form.querySelector('[data-voucher-mapping]');
-      if (mapping) mapping.hidden = ![...mapping.querySelectorAll('select')].some(input => !input.disabled);
-      form.querySelector('[type=submit]').textContent = accepted.length ? 'تأیید و ساخت سند سپیدار' : 'ثبت خط قرمزها';
-      if (event.target.checked) reason.focus();
-    });
-  }
+  const form = dialogBody.querySelector('form');
+  form.addEventListener('input', event => {
+    const field = event.target;
+    if (!field.dataset.draftAccount) return;
+    const selected = active.get(field.dataset.draftAccount + ':' + draftCode(field.value));
+    field.setCustomValidity(field.value.trim() && !selected ? 'کد حساب فعال را از پیشنهادها انتخاب کنید.' : '');
+    field.closest('label').querySelector('[data-account-title]').textContent =
+      selected?.name ?? (field.required ? 'کد یا نام حساب را جست‌وجو کنید.' : 'اختیاری');
+  });
+  form.addEventListener('change', event => {
+    if (event.target.name !== 'flag') return;
+    const reason = form.elements['reason-' + event.target.value];
+    reason.disabled = !event.target.checked;
+    reason.required = event.target.checked;
+    reason.closest('label').hidden = !event.target.checked;
+    const fields = event.target.closest('[data-expense-review]').querySelector('[data-row-accounts]');
+    fields.hidden = event.target.checked;
+    for (const picker of fields.querySelectorAll('input,select')) picker.disabled = fields.hidden;
+    const flagged = new Set([...form.querySelectorAll('[name=flag]:checked')].map(box => box.value));
+    const accepted = cover.snapshot.items.filter(item => !flagged.has(String(item.seq)));
+    form.querySelector('[data-voucher-fields]').hidden = !accepted.length;
+    for (const input of form.querySelectorAll('[data-voucher-fields] input')) input.disabled = !accepted.length;
+    const total = accepted.reduce((sum, item) => sum + item.amount * 10, 0);
+    form.querySelector('[data-draft-credit]').textContent = fm(total) + ' ریال';
+    form.querySelector('[type=submit]').textContent = accepted.length ? 'ثبت سند و دریافت فایل سپیدار' : 'ثبت خط قرمزها';
+    if (event.target.checked) reason.focus();
+  });
 }
 
-function reviewExpense(row, settings) {
+function draftCode(value) {
+  return String(value ?? '').trim().replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) & 15));
+}
+
+function reviewExpense(row, settings, active) {
   const options = settings.centers.map(center => [center.id, center.name + ' · ' + center.code]);
   const existing = settings.centers.find(center => center.code === row.center_code);
   const mapped = settings.categories.find(category => category.id === row.category);
-  const defaultAccount = accounts.some(entry => entry.level === 'subsidiary' && !entry.archived && entry.code === mapped?.code) &&
-    (!mapped.detail || accounts.some(entry => entry.level === 'detail' && !entry.archived && entry.code === mapped.detail));
   const center = options.length > 1 || (row.center_code && options.length) ?
     field('مرکز هزینه', row.center_code && !existing
       ? select('center-' + row.seq, options, '', 'حفظ مرکز قبلی · ' + row.center_name).replace(' required>', '>')
-      : select('center-' + row.seq, options, existing?.id, 'انتخاب مرکز هزینه')) :
+      : select('center-' + row.seq, options, existing?.id, 'انتخاب مرکز هزینه'), '', true) :
     (options.length === 1 || row.center_name ?
-      '<p class="sub">مرکز هزینه ' + escape(options.length === 1 ? settings.centers[0].name : row.center_name) + '</p>' : '');
-  const accountsForRow = row.category === 'other' && !defaultAccount ?
-    field('حساب معین این هزینه', accountPicker('account-' + row.seq, accounts.some(entry => !entry.archived && entry.level === 'subsidiary' && entry.code === mapped?.code) ? mapped.code : '', 'subsidiary').replace('<select ', '<select required ')) +
-    field('تفصیلی حساب', accountPicker('detail-' + row.seq, '', 'detail'), 'در صورت نیاز') : '';
+      '<p class="sub wide">مرکز هزینه ' + escape(options.length === 1 ? settings.centers[0].name : row.center_name) + '</p>' : '');
+  const accountsForRow = draftAccountField('معین هزینه', 'account-' + row.seq, 'subsidiary', mapped?.code, active) +
+    draftAccountField('تفصیلی هزینه', 'detail-' + row.seq, 'detail', mapped?.detail, active, false);
   return '<article class="cover-line review-expense" data-expense-review><div class="review-expense-title"><strong>' +
-    escape(row.description) + '</strong><b>' + fm(row.amount) + ' تومان</b></div>' +
+    escape(row.description) + '</strong><b>' + fm(row.amount * 10) + ' ریال</b></div>' +
     '<div class="file-links">' + evidenceLink(row.proof, 'فیش') +
     row.invoices.map((file, i) => evidenceLink(file, 'فاکتور ' + fm(i + 1))).join('') + '</div>' +
-    '<div class="form-grid" data-row-accounts>' + center + accountsForRow + '</div><label class="flag-option">' +
+    '<div class="form-grid" data-row-accounts>' + accountsForRow + center + '</div><label class="flag-option">' +
     '<input type="checkbox" name="flag" value="' + row.seq + '"> علامت‌گذاری برای پیگیری</label>' +
     field('دلیل مغایرت', input('reason-' + row.seq, '', 'maxlength="250" disabled')).replace('<label ', '<label hidden ') + '</article>';
 }
@@ -887,6 +941,7 @@ document.addEventListener('click', async event => {
       case 'return': await reviewForm(id, 'returned'); break;
       case 'category': categoryForm(id); break;
       case 'fund-detail': fundDetailForm(id); break;
+      case 'link-ledger-custodian': linkLedgerCustodian(id); break;
       case 'member': memberForm(); break;
       case 'more': await more(kind, control); break;
       case 'void':
@@ -924,7 +979,7 @@ document.addEventListener('submit', async event => {
     withdrawal: 'برداشت شخصی برای پیگیری حسابدار ثبت شد.', 'withdrawal-return': 'برگشت وجه ثبت شد.',
     expense: 'هزینه و مدارک ثبت شد.', charge: 'شارژ ثبت شد و مانده افزایش یافت.', cover: 'روکش و ضمائم به حسابدار تحویل شد.',
     review: form.dataset.decision === 'approved' ? (data.has('number') ? 'بررسی ثبت شد. سند هزینه‌های پذیرفته‌شده آماده است.' : 'خط قرمزها ثبت شدند.') : 'روکش برای اصلاح برگشت خورد.',
-    settings: 'تنظیمات ذخیره شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
+    settings: 'تنظیمات ذخیره شد.', 'ledger-link': 'تفصیلی به تنخواه متصل شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
     enrol: 'دسترسی همکار فعال شد.', void: 'هزینه لغو شد.',
     catalog: 'فهرست کدهای سپیدار به‌روز شد.',
     'catalog-account': { add: 'حساب اضافه شد.', edit: 'حساب به‌روز شد.', remove: 'حساب حذف شد.', restore: 'حساب بازیابی شد.' }[form.dataset.operation], centers: 'مراکز هزینه ذخیره شدند.',
@@ -972,15 +1027,11 @@ document.addEventListener('submit', async event => {
         body.cost_centers = Object.fromEntries(reviewed.filter(seq => data.get('center-' + seq))
           .map(seq => [seq, data.get('center-' + seq)]));
         body.sepidar = {
-          rows: Object.fromEntries(reviewed.filter(seq => data.has('account-' + seq)).map(seq =>
-            [seq, { code: data.get('account-' + seq), detail: data.get('detail-' + seq) }])),
-          petty_code: data.get('review_petty') ?? undefined,
-          custodian_code: data.get('review_custodian') ?? undefined,
-          categories: Object.fromEntries([...form.querySelectorAll('[data-review-category]:not([hidden])')].map(group => {
-            const code = group.querySelector('[name=review_category_code]');
-            const detail = group.querySelector('[name=review_category_detail]');
-            return [group.dataset.reviewCategory, { code: code?.value, detail: detail?.value }];
-          })),
+          remember: false,
+          rows: Object.fromEntries(reviewed.map(seq =>
+            [seq, { code: draftCode(data.get('account-' + seq)), detail: draftCode(data.get('detail-' + seq)) }])),
+          petty_code: draftCode(data.get('review_petty')),
+          custodian_code: draftCode(data.get('review_custodian')),
         };
       }
       if (name === 'centers') {
@@ -990,6 +1041,11 @@ document.addEventListener('submit', async event => {
           if (!title?.trim() || extra !== undefined) throw new Error('هر خط باید یک کد و نام جداشده با | داشته باشد.');
           return { code, name: title };
         }) : [{ code: data.get('center_code'), name: data.get('center_name') }];
+      }
+      if (name === 'ledger-link') {
+        body.fund = data.get('member_fund');
+        body.code = form.dataset.id;
+        body.ledger = true;
       }
       if (name === 'assign-centers') {
         body.fund = form.dataset.fund;
@@ -1002,8 +1058,16 @@ document.addEventListener('submit', async event => {
       }
       if (name === 'category') body.active = data.has('active');
       if (name === 'cover') body.expenses = data.getAll('expense');
-      const paths = { 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
+      const paths = { 'ledger-link': 'detail', 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
       result = name === 'enrol' ? await api('member/approve', { email: form.dataset.id }) : await api(paths[name] ?? name, body);
+    }
+    if (result?.xls_url) {
+      const download = document.createElement('a');
+      download.href = result.xls_url;
+      download.download = '';
+      document.body.append(download);
+      download.click();
+      download.remove();
     }
     if (form.closest('dialog') && dialog.open) dialog.close();
     const closed = result?.closed ?? [];
