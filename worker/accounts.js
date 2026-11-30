@@ -1,0 +1,125 @@
+import { ClientError, clean, code, missing, rows, stmt } from './common.js';
+
+const levels = new Set(['general', 'subsidiary', 'detail']);
+
+function levelOf(value) {
+  if (!levels.has(value)) throw new ClientError('سطح کدینگ معتبر نیست.');
+  return value;
+}
+
+function normalized(entry) {
+  const level = levelOf(entry?.level);
+  return {
+    level,
+    code: code(entry.code, 'کد حساب', true),
+    name: clean(entry.name, 'عنوان حساب', 220),
+    parent: level === 'subsidiary' ? code(entry.parent, 'کد کل') : '',
+  };
+}
+
+function normalizeList(entries) {
+  if (!Array.isArray(entries) || !entries.length || entries.length > 5000) {
+    throw new ClientError('فایل باید ۱ تا ۵٬۰۰۰ کد یکتا داشته باشد.');
+  }
+  const staged = new Map();
+  for (const value of entries) {
+    const entry = normalized(value);
+    const key = entry.level + ':' + entry.code;
+    const old = staged.get(key);
+    if (old && (old.name !== entry.name || old.parent !== entry.parent)) {
+      throw new ClientError('عنوان یا حساب کلِ کد ' + entry.code + ' در فایل یکسان نیست.');
+    }
+    staged.set(key, entry);
+  }
+  return [...staged.values()];
+}
+
+const insertList = `INSERT INTO account_catalog(level,code,name,parent)
+  SELECT json_extract(value,'$.level'),json_extract(value,'$.code'),
+    json_extract(value,'$.name'),json_extract(value,'$.parent') FROM json_each(?)`;
+
+export async function saveCatalog(db, entries) {
+  const list = normalizeList(entries);
+  await stmt(db, insertList + ` WHERE 1 ON CONFLICT(level,code) DO UPDATE SET
+    name=excluded.name,parent=CASE WHEN excluded.parent<>'' THEN excluded.parent ELSE account_catalog.parent END
+    WHERE account_catalog.archived=0`, JSON.stringify(list)).run();
+  return { count: list.length };
+}
+
+export async function ensureDefaultCatalog(env) {
+  const first = env.ZARYAAL_ACCOUNT_SEED_01;
+  if (!first) return;
+  const db = env.DB;
+  const id = 'zaryaal-initial-chart';
+  if (await stmt(db, 'SELECT id FROM catalog_seed WHERE id=?', id).first()) return;
+  const encoded = Object.keys(env).filter(key => /^ZARYAAL_ACCOUNT_SEED_\d{2}$/.test(key))
+    .sort().map(key => env[key]).join('');
+  const archive = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+  const plain = new Response(new Blob([archive]).stream().pipeThrough(new DecompressionStream('gzip')));
+  const list = normalizeList(await plain.json());
+  const petty = list.find(entry => entry.level === 'subsidiary' && entry.code === '121503')?.code ?? '';
+  await db.batch([
+    stmt(db, insertList + ' WHERE NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?) ON CONFLICT(level,code) DO NOTHING',
+      JSON.stringify(list), id),
+    stmt(db, `UPDATE settings SET
+      company=CASE WHEN TRIM(company)='' THEN 'شرکت سرمایه زریال' ELSE company END,
+      petty_code=CASE WHEN TRIM(petty_code)='' AND EXISTS(
+        SELECT 1 FROM account_catalog WHERE level='subsidiary' AND code=? AND archived=0) THEN ? ELSE petty_code END
+      WHERE id=1 AND NOT EXISTS(SELECT 1 FROM catalog_seed WHERE id=?)`, petty, petty, id),
+    stmt(db, 'INSERT INTO catalog_seed(id) VALUES(?) ON CONFLICT(id) DO NOTHING', id),
+  ]);
+}
+
+export function catalog(db, includeArchived) {
+  return rows(stmt(db, 'SELECT level,code,name,parent,archived FROM account_catalog WHERE (?=1 OR archived=0) ORDER BY level,code',
+    Number(includeArchived)));
+}
+
+const unreferenced = `NOT (
+  (a.level='general' AND EXISTS(SELECT 1 FROM account_catalog WHERE level='subsidiary' AND parent=a.code AND archived=0))
+  OR (a.level='subsidiary' AND (
+    EXISTS(SELECT 1 FROM settings WHERE petty_code=a.code OR receivable_code=a.code)
+    OR EXISTS(SELECT 1 FROM categories WHERE code=a.code)
+  ))
+  OR (a.level='detail' AND (
+    EXISTS(SELECT 1 FROM categories WHERE detail=a.code)
+    OR EXISTS(SELECT 1 FROM fund_details WHERE code=a.code)
+  ))
+)`;
+
+export async function manageCatalog(db, input) {
+  const level = levelOf(input.level);
+  const operation = input.operation;
+  if (operation === 'remove' || operation === 'restore') {
+    const key = code(input.code, 'کد حساب', true);
+    const removing = operation === 'remove';
+    const row = await stmt(db, 'SELECT name,parent,archived FROM account_catalog WHERE level=? AND code=?', level, key).first();
+    if (!row) missing();
+    if (Boolean(row.archived) === removing) return;
+    const condition = removing ? unreferenced :
+      "(a.parent='' OR EXISTS(SELECT 1 FROM account_catalog WHERE level='general' AND code=a.parent AND archived=0))";
+    const result = await stmt(db, `UPDATE account_catalog AS a SET archived=? WHERE a.level=? AND a.code=? AND ` + condition,
+      Number(removing), level, key).run();
+    if (!result.meta.changes) throw new ClientError(removing ?
+      'این حساب در تنظیمات یا در یک حساب معین استفاده شده است. ابتدا آن ارتباط را تغییر دهید.' :
+      'برای بازیابی این حساب، ابتدا حساب کلِ آن را فعال کنید.', 409);
+    return;
+  }
+  const entry = normalized(input);
+  const parentAvailable = "(?='' OR EXISTS(SELECT 1 FROM account_catalog WHERE level='general' AND code=? AND archived=0))";
+  if (operation === 'add') {
+    const added = await stmt(db, `INSERT INTO account_catalog(level,code,name,parent)
+      SELECT ?,?,?,? WHERE ` + parentAvailable + ' ON CONFLICT(level,code) DO NOTHING',
+    level, entry.code, entry.name, entry.parent, entry.parent, entry.parent).run();
+    if (!added.meta.changes) throw new ClientError('این کد قبلاً تعریف شده یا حساب کل انتخاب‌شده در دسترس نیست.', 409);
+    return;
+  }
+  if (operation !== 'edit') throw new ClientError('عملیات کدینگ معتبر نیست.');
+  const original = code(input.original, 'کد قبلی', true);
+  const edited = await stmt(db, `UPDATE account_catalog AS a SET code=?,name=?,parent=? WHERE a.level=? AND a.code=? AND a.archived=0
+    AND (?=a.code OR (` + unreferenced + ` AND NOT EXISTS(
+      SELECT 1 FROM account_catalog WHERE level=a.level AND code=?
+    ))) AND (a.parent=? OR ` + parentAvailable + ')',
+  entry.code, entry.name, entry.parent, level, original, entry.code, entry.code, entry.parent, entry.parent, entry.parent).run();
+  if (!edited.meta.changes) throw new ClientError('حساب انتخاب‌شده در دسترس نیست، کد جدید تکراری است یا کد فعلی در تنظیمات استفاده می‌شود.', 409);
+}

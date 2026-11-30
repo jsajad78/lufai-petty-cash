@@ -29,6 +29,13 @@
       "when": 1796017260000,
       "tag": "0003_company_controls",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796017320000,
+      "tag": "0004_catalog_management",
+      "breakpoints": true
     }
   ]
 }

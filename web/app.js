@@ -70,10 +70,13 @@ let tourOpen = false;
 let accounts = [];
 let accountsLoaded = false;
 let catalogDraft = null;
+let catalogLevel = 'subsidiary';
+let catalogQuery = '';
+let catalogView = 'active';
 const accountLabels = { general: 'کل', subsidiary: 'معین', detail: 'تفصیلی' };
 const taggedCode = (name, value, level) => input(name, value, 'dir="ltr" maxlength="32" list="accounts-' + level + '"');
 const accountOptions = () => ['subsidiary', 'detail'].map(level => '<datalist id="accounts-' + level + '">' +
-  accounts.filter(row => row.level === level).map(row => '<option value="' + escape(row.code) + '" label="' + escape(row.name) +
+  accounts.filter(row => row.level === level && !row.archived).map(row => '<option value="' + escape(row.code) + '" label="' + escape(row.name) +
     '"></option>').join('') + '</datalist>').join('');
 const canFinance = () => state?.user.role !== 'custodian' && !simulated;
 const isOwner = () => state?.user.role === 'owner' && !simulated;
@@ -298,8 +301,8 @@ function fundDetailForm(address) {
 }
 
 function catalogPanel() {
-  return '<div class="wide">' + section('کدینگ شرکت', '<div class="panel-body"><p class="sub">کدهای کل، معین و تفصیلی را از خروجی سپیدار وارد کنید. سپس برای دسته‌های هزینه و تنخواه‌داران، کد درست را انتخاب کنید.</p></div>',
-    btn('کدینگ و ورود فایل', 'catalog', 'secondary', 'list')) + '</div>';
+  return '<div class="wide">' + section('کدینگ شرکت زریال', '<div class="panel-body"><p class="sub">برای دیدن یا تغییر حساب‌های کل، معین و تفصیلی، کدینگ شرکت را باز کنید.</p></div>',
+    btn('مدیریت کدینگ', 'catalog', 'secondary', 'list')) + '</div>';
 }
 
 function centersPanel() {
@@ -325,22 +328,28 @@ function centersForm() {
 }
 
 async function showCatalog() {
-  accounts = await api('catalog');
+  accounts = await api('catalog?all=1');
   accountsLoaded = true;
   catalogDraft = null;
-  showDialog('کدینگ شرکت', '<form data-form="catalog"><div class="stack">' +
-    field('فایل کدینگ یا گردش دفتر سپیدار', '<input type="file" name="catalogFile" accept=".xls,.csv,.tsv" required>',
-      'Excel 97–2003 یا CSV. فقط نام و کد حساب‌ها از فایل خوانده می‌شود.') +
-    '<p class="sub" data-catalog-preview role="status"></p></div>' + submitRow('ذخیره کدهای پیش‌نمایش') + '</form>' +
-    '<div class="catalog-controls">' + field('سطح حساب', select('catalogLevel', Object.entries(accountLabels), 'subsidiary')) +
-    field('جست‌وجوی کد یا عنوان', input('catalogQuery', '', 'type="search"')) + '</div><div data-account-rows></div>');
+  showDialog('کدینگ شرکت زریال', '<div class="actions">' + btn('افزودن حساب', 'catalog-add', 'primary', 'plus') +
+    '</div><div class="catalog-controls">' + field('سطح حساب', select('catalogLevel', Object.entries(accountLabels), catalogLevel)) +
+    field('جست‌وجوی کد یا عنوان', input('catalogQuery', catalogQuery, 'type="search"')) +
+    field('وضعیت حساب', select('catalogView', [['active','فعال'],['archived','حذف‌شده']], catalogView)) +
+    '</div><div data-account-rows></div><details class="catalog-import"><summary>ورود فایل کدینگ</summary>' +
+    '<form data-form="catalog"><div class="stack">' +
+    field('فایل کدینگ یا گردش دفتر سپیدار', '<input type="file" name="catalogFile" accept=".xls,.xml,.csv,.tsv" required>',
+      'Excel 97–2003، XML یا CSV. اطلاعات فایل به کدینگ اضافه می‌شود و عنوان حساب‌های فعال را به‌روز می‌کند.') +
+    '<p class="sub" data-catalog-preview role="status"></p></div>' + submitRow('ذخیره کدهای پیش‌نمایش') + '</form></details>');
   const form = dialogBody.querySelector('form');
   form.querySelector('button[type=submit]').disabled = true;
   const level = dialogBody.querySelector('[name=catalogLevel]');
   const query = dialogBody.querySelector('[name=catalogQuery]');
-  level.addEventListener('change', () => listAccounts(level.value, query.value));
-  query.addEventListener('input', () => listAccounts(level.value, query.value));
-  listAccounts(level.value, '');
+  const visibility = dialogBody.querySelector('[name=catalogView]');
+  level.addEventListener('change', () => { catalogLevel = level.value; listAccounts(); });
+  query.addEventListener('input', () => { catalogQuery = query.value; listAccounts(); });
+  visibility.addEventListener('change', () => { catalogView = visibility.value; listAccounts(); });
+  listAccounts();
+
   form.elements.catalogFile.addEventListener('change', async () => {
     const file = form.elements.catalogFile.files[0];
     const button = form.querySelector('button[type=submit]');
@@ -362,15 +371,61 @@ async function showCatalog() {
   });
 }
 
-function listAccounts(level, query) {
-  const text = query.toLowerCase().trim();
+const searchKey = text => String(text).toLowerCase().trim().replace(/ي/g, 'ی').replace(/ك/g, 'ک')
+  .replace(/[۰-۹٠-٩]/g, digit => String(digit.charCodeAt(0) & 15));
+
+function listAccounts() {
+  const text = searchKey(catalogQuery);
   const titles = new Map(accounts.filter(row => row.level === 'general').map(row => [row.code, row.name]));
-  const rows = accounts.filter(row => row.level === level && (row.code.includes(text) || row.name.toLowerCase().includes(text)));
-  const rowsView = rows.slice(0, 100).map(row => '<tr><td><bdi>' + escape(row.code) + '</bdi></td><td>' + escape(row.name) +
-    '</td><td>' + escape(titles.get(row.parent) || row.parent || '—') + '</td></tr>').join('');
-  dialogBody.querySelector('[data-account-rows]').innerHTML = rows.length ? table(['کد', 'عنوان', 'گروه کل'], rowsView) +
-    (rows.length > 100 ? '<p class="sub">۱۰۰ ردیف اول نمایش داده شده. برای دیدن بقیه، کد یا عنوان را جست‌وجو کنید.</p>' : '') :
+  const rows = accounts.filter(row => row.level === catalogLevel && Boolean(row.archived) === (catalogView === 'archived') &&
+    (row.code.includes(text) || searchKey(row.name).includes(text)));
+  const subsidiary = catalogLevel === 'subsidiary';
+  const rowsView = rows.slice(0, 100).map(row => {
+    const target = 'data-level="' + escape(row.level) + '" data-id="' + escape(row.code) + '"';
+    const actions = row.archived ? btn('بازیابی', 'catalog-restore', 'secondary compact', '', target) :
+      btn('ویرایش', 'catalog-edit', 'secondary compact', '', target) + btn('حذف', 'catalog-remove', 'danger compact', '', target);
+    return '<tr><td><bdi>' + escape(row.code) + '</bdi></td><td>' + escape(row.name) + '</td>' +
+      (subsidiary ? '<td>' + escape(titles.get(row.parent) || row.parent || '—') + '</td>' : '') +
+      '<td><div class="actions catalog-row-actions">' + actions + '</div></td></tr>';
+  }).join('');
+  dialogBody.querySelector('[data-account-rows]').innerHTML = rows.length ?
+    table(subsidiary ? ['کد', 'عنوان', 'حساب کل', 'عملیات'] : ['کد', 'عنوان', 'عملیات'], rowsView) +
+    (rows.length > 100 ? '<p class="sub">۱۰۰ ردیف اول از ' + fm(rows.length) + ' حساب. برای یافتن حساب، کد یا عنوان را جست‌وجو کنید.</p>' : '') :
     '<p class="inline-note">کدی یافت نشد.</p>';
+}
+
+function accountForm(operation, level, id) {
+  const row = id ? accounts.find(entry => entry.level === level && entry.code === id) : null;
+  if (id && !row) return;
+  const prefix = '<form data-form="catalog-account" data-operation="' + operation + '" data-level="' + escape(level) +
+    '" data-original="' + escape(row?.code || '') + '">';
+  const back = btn('بازگشت', 'catalog', 'secondary');
+  if (operation === 'remove' || operation === 'restore') {
+    const remove = operation === 'remove';
+    const title = remove ? 'حذف حساب' : 'بازیابی حساب';
+    showDialog(title, prefix + '<p><bdi>' + escape(row.code) + '</bdi> · ' + escape(row.name) + '</p>' +
+      (remove ? '<p class="sub">حساب از فهرست فعال خارج می‌شود و از بخش حذف‌شده قابل بازیابی است.</p>' : '') +
+      submitRow(title, back) + '</form>');
+    return;
+  }
+  const choices = accounts.filter(entry => entry.level === 'general' && !entry.archived)
+    .map(entry => [entry.code, entry.code + ' · ' + entry.name]);
+  if (row?.parent && !choices.some(([code]) => code === row.parent)) choices.push([row.parent, row.parent]);
+  const parent = field('حساب کل', select('parent', [['', 'بدون حساب کل'], ...choices], row?.parent || '')
+    .replace(' required>', '>'));
+  showDialog(operation === 'add' ? 'افزودن حساب' : 'ویرایش حساب', prefix + '<div class="form-grid">' +
+    (row ? '<p class="wide sub">سطح حساب ' + accountLabels[level] + '</p>' :
+      field('سطح حساب', select('level', Object.entries(accountLabels), level))) +
+    field('کد حساب', input('code', row?.code, 'dir="ltr" maxlength="32" required')) +
+    field('عنوان حساب', input('name', row?.name, 'maxlength="220" required'), '', true) +
+    '<div class="wide" data-parent-field' + (level === 'subsidiary' ? '' : ' hidden') + '>' + parent +
+    '</div></div>' + submitRow('ذخیره حساب', back) + '</form>');
+  if (!row) {
+    const form = dialogBody.querySelector('form');
+    form.elements.level.addEventListener('change', () => {
+      form.querySelector('[data-parent-field]').hidden = form.elements.level.value !== 'subsidiary';
+    });
+  }
 }
 
 function submitRow(label, others = '') {
@@ -585,7 +640,7 @@ async function more(kind, button) {
 document.addEventListener('click', async event => {
   const control = event.target.closest('[data-action]');
   if (!control) return;
-  const { action, id, kind } = control.dataset;
+  const { action, id, kind, level } = control.dataset;
   const r = state?.expenses.find(row => row.id === id);
   try {
     switch (action) {
@@ -617,6 +672,10 @@ document.addEventListener('click', async event => {
       case 'show-expense': showExpense(r); break;
       case 'expense-history': await showExpenseHistory(r); break;
       case 'catalog': await showCatalog(); break;
+      case 'catalog-add': accountForm('add', catalogLevel); break;
+      case 'catalog-edit': accountForm('edit', level, id); break;
+      case 'catalog-remove': accountForm('remove', level, id); break;
+      case 'catalog-restore': accountForm('restore', level, id); break;
       case 'centers': centersForm(); break;
       case 'centers-off':
         showDialog('غیرفعال‌کردن مراکز هزینه', '<form data-form="centers-off"><div class="stack">' +
@@ -677,7 +736,8 @@ document.addEventListener('submit', async event => {
     review: form.dataset.decision === 'approved' ? 'روکش تأیید شد. سند سپیدار آماده دانلود است.' : 'روکش برای اصلاح برگشت خورد.',
     settings: 'تنظیمات ذخیره شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
     enrol: 'دسترسی همکار فعال شد.', void: 'هزینه لغو شد.',
-    catalog: 'کدینگ شرکت ذخیره شد.', centers: 'مراکز هزینه ذخیره شدند.',
+    catalog: 'کدینگ شرکت ذخیره شد.',
+    'catalog-account': { add: 'حساب اضافه شد.', edit: 'حساب به‌روز شد.', remove: 'حساب حذف شد.', restore: 'حساب بازیابی شد.' }[form.dataset.operation], centers: 'مراکز هزینه ذخیره شدند.',
     'assign-centers': 'مراکز مجاز تنخواه‌دار ذخیره شدند.', 'center-off': 'مرکز هزینه غیرفعال شد.', 'centers-off': 'مراکز هزینه غیرفعال شدند.',
   };
   try {
@@ -697,6 +757,12 @@ document.addEventListener('submit', async event => {
       data.set('rev', form.dataset.rev);
       data.set('mode', canFinance() ? 'finance' : 'custodian');
       result = await api(name, data);
+    } else if (name === 'catalog-account') {
+      const { operation, original, level } = form.dataset;
+      result = await api('catalog/account', {
+        ...body, level: body.level || level, operation, original, code: body.code ?? original,
+      });
+      if (operation === 'add') { catalogQuery = ''; catalogLevel = body.level; catalogView = 'active'; }
     } else if (name === 'catalog') {
       if (!catalogDraft?.length) throw new Error('ابتدا یک فایل معتبر انتخاب کنید.');
       result = await api('catalog', catalogDraft);
@@ -734,7 +800,7 @@ document.addEventListener('submit', async event => {
     if (name === 'cover' || closed.length) location.hash = 'covers';
     await load();
     if (closed.length === 1) await showCover(closed[0].id);
-    else if (name === 'catalog') await showCatalog();
+    else if (name === 'catalog' || name === 'catalog-account') await showCatalog();
     else if (name === 'cover' || name === 'review') await showCover(result.id || form.dataset.id);
   } catch (error) {
     if (errorBox.isConnected) errorBox.textContent = error.message;

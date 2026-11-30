@@ -242,3 +242,9 @@ label.auth-field input{height:43px;border-color:#dfd2df;background:#fdfbfc}
 .review-decisions .field:has(:disabled){display:none}
 @media(max-width:400px){.catalog-controls{grid-template-columns:1fr}}
 .fund-address{display:block;overflow-wrap:anywhere}
+
+.catalog-import{margin-top:14px;padding-top:14px;border-top:1px solid var(--line,#dfe6e3)}
+.catalog-import summary{cursor:pointer;font-weight:700;margin-bottom:12px}
+.catalog-controls{grid-template-columns:minmax(95px,1fr) minmax(140px,2fr) minmax(95px,1fr)}
+.catalog-row-actions{flex-wrap:nowrap;white-space:nowrap}
+@media(max-width:600px){.catalog-controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.catalog-controls .field:nth-child(2){grid-column:1/-1;grid-row:2}}

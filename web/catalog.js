@@ -4,7 +4,7 @@ const END = 0xfffffffe;
 const asView = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 const latin = new TextDecoder('iso-8859-1');
 const unicode = new TextDecoder('utf-16le');
-const invalid = () => { throw new Error('فایل خوانده نشد. خروجی Excel 97–2003 یا CSV با ستون‌های کدینگ سپیدار را بارگذاری کنید.'); };
+const invalid = () => { throw new Error('فایل خوانده نشد. خروجی Excel 97–2003، XML یا CSV با ستون‌های کدینگ سپیدار را بارگذاری کنید.'); };
 
 function compoundWorkbook(bytes) {
   const h = asView(bytes);
@@ -208,9 +208,30 @@ function* csvRows(text) {
   if (quoted) invalid();
 }
 
+const spreadsheetNamespace = 'urn:schemas-microsoft-com:office:spreadsheet';
+
+function xmlRows(buffer) {
+  const content = new TextDecoder().decode(buffer);
+  if (/<!DOCTYPE/i.test(content)) invalid();
+  const doc = new DOMParser().parseFromString(content, 'application/xml');
+  if (doc.documentElement.localName !== 'Workbook' || doc.documentElement.namespaceURI !== spreadsheetNamespace) invalid();
+  const sheets = doc.getElementsByTagNameNS(spreadsheetNamespace, 'Table');
+  return Array.from(sheets, table => Array.from(table.getElementsByTagNameNS(spreadsheetNamespace, 'Row'), row => {
+    let column = 0;
+    const cells = [];
+    for (const cell of row.getElementsByTagNameNS(spreadsheetNamespace, 'Cell')) {
+      const position = cell.getAttributeNS(spreadsheetNamespace, 'Index');
+      if (position) column = Number(position) - 1;
+      if (!Number.isInteger(column) || column < 0 || column >= 256) invalid();
+      cells[column++] = cell.getElementsByTagNameNS(spreadsheetNamespace, 'Data')[0]?.textContent ?? '';
+    }
+    return cells;
+  }));
+}
+
 const aliases = {
   general: [['glcode', 'کدکل'], ['gltitle', 'عنوانکل', 'نامکل']],
-  subsidiary: [['slcode', 'کدمعین', 'کدحساب'], ['sltitle', 'عنوانمعین', 'ناممعین', 'عنوانحساب']],
+  subsidiary: [['slcode', 'کدمعین', 'کدحساب', 'کد'], ['sltitle', 'عنوانمعین', 'ناممعین', 'عنوانحساب', 'معین']],
   detail: [['dlcode', 'کدتفصیلی'], ['dltitle', 'عنوانتفصیلی', 'نامتفصیلی']],
 };
 const header = value => String(value ?? '').toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\s_.ـ\u200c]+/g, '');
@@ -218,7 +239,13 @@ const valueText = value => String(value ?? '').trim().replace(/[۰-۹٠-٩]/g, d
 
 export async function readCatalog(file) {
   if (!file?.size || file.size > 24 * 1024 * 1024) throw new Error('حجم فایل کدینگ باید کمتر از ۲۴ مگابایت باشد.');
-  const matrix = /\.(csv|tsv)$/i.test(file.name) ? [csvRows(await file.text())] : excelRows(await file.arrayBuffer());
+  let matrix;
+  if (/\.(csv|tsv)$/i.test(file.name)) matrix = [csvRows(await file.text())];
+  else {
+    const buffer = await file.arrayBuffer();
+    const start = new TextDecoder().decode(buffer.slice(0, 120)).trimStart();
+    matrix = start.startsWith('<') ? xmlRows(buffer) : excelRows(buffer);
+  }
   const unique = new Map();
   for (const sheet of matrix) {
     let columns;
@@ -227,7 +254,7 @@ export async function readCatalog(file) {
       if (!columns) {
         const headers = row.map(header);
         const positions = Object.entries(aliases).map(([level, fields]) => [level,
-          ...fields.map(names => headers.findIndex(key => names.includes(key)))]);
+          ...fields.map(names => names.map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1)]);
         if (positions.some(([, code, name]) => code >= 0 && name >= 0)) columns = positions;
         else if (++scanned >= 12) break;
         continue;

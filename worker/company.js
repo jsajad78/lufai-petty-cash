@@ -1,32 +1,5 @@
 import { ClientError, clean, code, rows, stmt, uuid } from './common.js';
 
-export async function saveCatalog(db, entries) {
-  if (!Array.isArray(entries) || !entries.length || entries.length > 5000) {
-    throw new ClientError('فایل باید ۱ تا ۵٬۰۰۰ کد یکتا داشته باشد.');
-  }
-  const staged = new Map();
-  for (const entry of entries) {
-    if (!entry || !['general', 'subsidiary', 'detail'].includes(entry.level)) throw new ClientError('سطح کدینگ معتبر نیست.');
-    const entryCode = code(entry.code, 'کد حساب', true);
-    const name = clean(entry.name, 'عنوان حساب', 220);
-    const parent = entry.level === 'subsidiary' ? code(entry.parent, 'کد کل') : '';
-    const key = entry.level + ':' + entryCode;
-    const old = staged.get(key);
-    if (old && (old.name !== name || old.parent !== parent)) throw new ClientError('عنوان یا حساب کلِ کد ' + entryCode + ' در فایل یکسان نیست.');
-    staged.set(key, { level: entry.level, code: entryCode, name, parent });
-  }
-  await stmt(db, `INSERT INTO account_catalog(level,code,name,parent)
-    SELECT json_extract(value,'$.level'),json_extract(value,'$.code'),
-      json_extract(value,'$.name'),json_extract(value,'$.parent') FROM json_each(?) WHERE 1
-    ON CONFLICT(level,code) DO UPDATE SET name=excluded.name,parent=excluded.parent`,
-  JSON.stringify([...staged.values()])).run();
-  return { count: staged.size };
-}
-
-export async function catalog(db) {
-  return rows(stmt(db, 'SELECT level,code,name,parent FROM account_catalog ORDER BY level,code'));
-}
-
 export async function costCenters(db, input) {
   if (input.active === false) {
     const selected = input.centers ?? [input.id];

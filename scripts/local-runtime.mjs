@@ -14,8 +14,13 @@ export async function localRuntime(mode) {
     }
   }
 
-  for (const [column, migration] of [['receipt_only_limit', '0002_mobile_petty_cash'], ['receivable_code', '0003_company_controls']]) {
-    if (db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name=?").get(column)) continue;
+  const pending = [
+    ['0002_mobile_petty_cash', db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name='receipt_only_limit'").get()],
+    ['0003_company_controls', db.prepare("SELECT name FROM pragma_table_info('settings') WHERE name='receivable_code'").get()],
+    ['0004_catalog_management', db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='catalog_seed'").get()],
+  ];
+  for (const [migration, applied] of pending) {
+    if (applied) continue;
     db.exec('BEGIN IMMEDIATE');
     try {
       db.exec(await readFile('drizzle/' + migration + '.sql', 'utf8'));

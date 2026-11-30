@@ -1,7 +1,8 @@
 import assets from './assets.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { authRoute, signedInMember } from './auth.js';
-import { assignCenters, catalog, costCenters, reviewDecisions, saveCatalog } from './company.js';
+import { assignCenters, costCenters, reviewDecisions } from './company.js';
+import { catalog, ensureDefaultCatalog, manageCatalog, saveCatalog } from './accounts.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
 
@@ -449,11 +450,12 @@ async function api(request, env, url) {
     return json(result, 200, cookie ? { 'Set-Cookie': cookie } : {});
   }
   const user = await signedInMember(request, db);
+  if (finance(user) && (path === '/api/state' || path.startsWith('/api/catalog'))) await ensureDefaultCatalog(env);
   if (request.method === 'GET') {
     if (path === '/api/state') return json(await state(db, user, url.searchParams.get('fund')));
     if (path === '/api/catalog') {
       requireFinance(user);
-      return json(await catalog(db));
+      return json(await catalog(db, url.searchParams.has('all')));
     }
     const historyMatch = path.match(/^\/api\/expense-revisions\/([^/]+)$/);
     if (historyMatch) {
@@ -500,6 +502,7 @@ async function api(request, env, url) {
   switch (path) {
     case '/api/centers': requireFinance(user); await costCenters(db, input); break;
     case '/api/centers/assign': requireFinance(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
+    case '/api/catalog/account': requireFinance(user); await manageCatalog(db, input); break;
     case '/api/settings': await configure(db, user, input); break;
     case '/api/category': await category(db, user, input); break;
     case '/api/member': await member(db, user, input); break;
@@ -546,7 +549,10 @@ export default {
     }
     const asset = assets[url.pathname];
     if (!asset || request.method !== 'GET') return new Response('پیدا نشد', { status: 404 });
-    if (url.pathname === '/') return html(asset.body);
+    if (url.pathname === '/') {
+      if (env.DB) await ensureDefaultCatalog(env).catch(error => console.error('Catalog initialization:', error.name));
+      return html(asset.body);
+    }
     return new Response(asset.binary ? Uint8Array.from(atob(asset.body), char => char.charCodeAt(0)) : asset.body, { headers: {
       'Content-Type': asset.type, 'Cache-Control': asset.binary ? 'public, max-age=86400' : 'no-cache', 'X-Content-Type-Options': 'nosniff',
     } });
