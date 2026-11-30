@@ -153,7 +153,7 @@ export async function authRoute(request, env, path) {
   if (path === '/api/auth/context' && request.method === 'GET') {
     const account = await stmt(db, 'SELECT role FROM app_credentials WHERE email=? AND actor_id=?', person.address, person.actor).first();
     const member = await localMember(db, person);
-    return { email: person.address, hasAccount: Boolean(account), assignedRole: authorizedRole(member) };
+    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account), assignedRole: authorizedRole(member) };
   }
   if (request.method !== 'POST') throw new ClientError('روش درخواست مجاز نیست.', 405);
   if (path === '/api/auth/logout') {

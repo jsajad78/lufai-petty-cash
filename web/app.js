@@ -69,8 +69,13 @@ async function api(route, body) {
   const response = await fetch('/api/' + route, body === undefined ? {} : {
     method: 'POST', headers, body: body instanceof FormData ? body : JSON.stringify(body),
   });
-  const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error || 'ارتباط برقرار نشد.'), { status: response.status });
+  const data = await response.json().catch(() => null);
+  if (response.redirected && !data) {
+    throw Object.assign(new Error('برای ادامه وارد حساب ChatGPT شوید.'), { status: 401 });
+  }
+  if (!response.ok || !data) {
+    throw Object.assign(new Error(data?.error || 'ارتباط با تنخواه برقرار نشد. دوباره تلاش کنید.'), { status: response.status });
+  }
   return data;
 }
 
@@ -80,7 +85,7 @@ function notify(text) {
   toastTimeout = setTimeout(() => { $('#toast').textContent = ''; }, 3800);
 }
 
-async function load() {
+async function load(afterAuth = false) {
   const turn = ++loadCounter;
   try {
     const next = await api('state' + (selectedFund ? '?fund=' + encodeURIComponent(selectedFund) : ''));
@@ -100,7 +105,8 @@ async function load() {
       simulated = false;
       view.replaceChildren();
       dialog.close();
-      await showAuth(api, load);
+      const notice = afterAuth ? 'نشست ورود در این صفحه فعال نشد. تنخواه را در تب جدا باز کنید و با رمز خود وارد شوید.' : '';
+      await showAuth(api, () => load(true), notice);
       return;
     }
     showDashboard();

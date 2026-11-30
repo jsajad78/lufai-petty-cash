@@ -150,9 +150,9 @@ label.auth-field input{height:43px;border-color:#dfd2df;background:#fdfbfc}
 .auth-card>.auth-primary{margin-top:13px}
 .auth-error{font-size:13px;background:#fff0ee;padding:7px 9px;border-radius:6px;color:#842f2b;overflow-wrap:anywhere}
 .auth-error:empty{display:none}
-.auth-switch{display:flex;justify-content:center;align-items:center;gap:5px;padding-top:12px;color:#654e64;font-size:14px}
-.auth-switch button{background:transparent;color:#653367;border:0;padding:1px 5px;font-weight:800}
-.auth-switch button:hover{text-decoration:underline}
+.auth-help{margin:0 0 8px;color:#654e64;font-size:14px}
+.auth-field small{color:#654e64;font-size:13px}
+.auth-tab-link{color:#653367;text-decoration:underline;text-underline-offset:3px}
 .auth-loading{color:#654e64;font-size:14px}
 @media(max-width:740px){
   .sidebar{background:#241328}

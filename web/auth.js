@@ -22,17 +22,30 @@ function shell(content) {
 }
 
 function password(name, label, fresh) {
+  const hint = fresh && name === 'password' ? '<small>حداقل ۱۲ نویسه</small>' : '';
   return '<label class="field auth-field">' + label + '<input type="password" name="' + name + '" dir="ltr" autocomplete="' +
-    (fresh ? 'new-password' : 'current-password') + '" maxlength="128" ' + (fresh ? 'minlength="12" ' : '') + 'required></label>';
+    (fresh ? 'new-password' : 'current-password') + '" maxlength="128" required>' + hint + '</label>';
 }
 
-function choices(preferred) {
+function choices() {
   return '<fieldset class="auth-roles"><legend>نقش شما چیست؟</legend><div>' +
     Object.entries(roleInfo).map(([id, role]) =>
-      '<label class="auth-role"><input type="radio" name="role" value="' + id + '"' + (id === preferred ? ' checked' : '') +
-      ' required><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + role.icon + '</svg><span><b>' +
+      '<label class="auth-role"><input type="radio" name="role" value="' + id +
+      '" required><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + role.icon + '</svg><span><b>' +
       role.name + '</b><small>' + role.description + '</small></span></span></label>').join('') + '</div></fieldset>';
 }
+
+function validation(values, register) {
+  if (register && !values.role) return ['نقش خود را انتخاب کنید.', 'input[name="role"]'];
+  if (register && !values.name.trim()) return ['نام و نام خانوادگی را وارد کنید.', 'input[name="name"]'];
+  if (!values.password) return ['رمز عبور را وارد کنید.', 'input[name="password"]'];
+  if (register && [...values.password].length < 12) return ['رمز عبور باید حداقل ۱۲ نویسه باشد.', 'input[name="password"]'];
+  if (register && values.password !== values.confirm) return ['تکرار رمز با رمز عبور یکسان نیست.', 'input[name="confirm"]'];
+  return null;
+}
+
+const embedded = window.top !== window.self;
+const openInTab = '<a class="auth-tab-link" href="/" target="_blank" rel="noopener">باز کردن تنخواه در تب جدا</a>';
 
 export function showDashboard() {
   panel.hidden = true;
@@ -40,7 +53,7 @@ export function showDashboard() {
   dashboard.hidden = false;
 }
 
-export async function showAuth(api, ready) {
+export async function showAuth(api, ready, sessionNotice = '') {
   dashboard.hidden = true;
   panel.hidden = false;
   shell('<p class="auth-loading">در حال آماده‌سازی ورود…</p>');
@@ -56,23 +69,25 @@ export async function showAuth(api, ready) {
     return;
   }
 
-  const render = register => {
+  const render = (register, notice = '') => {
     const title = register ? 'ساخت حساب تنخواه' : 'ورود به حساب';
-    shell('<h2 class="auth-title">' + title + '</h2><form id="auth-form" class="auth-form">' +
-      (register ? choices(context.assignedRole) +
+    const role = register && Object.hasOwn(roleInfo, context.assignedRole) ? context.assignedRole : null;
+    shell('<h2 class="auth-title">' + title + '</h2>' +
+      (embedded || notice ? '<p class="auth-help">' + openInTab + '</p>' : '') +
+      '<form id="auth-form" class="auth-form" method="post" novalidate>' +
+      (register ? (role ? '<p class="auth-help">نقش شما <b>' + roleInfo[role].name + '</b></p>' : choices()) +
         '<label class="field auth-field">نام و نام خانوادگی<input name="name" autocomplete="name" maxlength="100" required></label>' : '') +
-      '<label class="field auth-field">ایمیل<input name="email" type="email" dir="ltr" autocomplete="username" maxlength="254" required></label>' +
+      '<label class="field auth-field">ایمیل حساب ChatGPT<input name="email" type="email" dir="ltr" autocomplete="username" readonly></label>' +
       password('password', 'رمز عبور', register) +
       (register ? password('confirm', 'تکرار رمز عبور', true) : '') +
       '<label class="reveal-password"><input type="checkbox"> نمایش رمز عبور</label>' +
-      '<p class="auth-error" role="alert"></p><button class="btn auth-primary" type="submit">' + (register ? 'ثبت‌نام' : 'ورود') + '</button></form>' +
-      '<div class="auth-switch"><span>' + (register ? 'حساب دارید؟' : 'اولین بار است؟') + '</span><button type="button" id="auth-switch">' +
-      (register ? 'ورود' : 'ثبت‌نام') + '</button></div>');
+      '<p class="auth-error" role="alert"></p><button class="btn auth-primary" type="submit">' + (register ? 'ثبت‌نام' : 'ورود') + '</button></form>');
     const form = panel.querySelector('#auth-form');
     const submit = form.querySelector('button[type="submit"]');
     const warning = form.querySelector('.auth-error');
     form.elements.email.value = context.email;
-    panel.querySelector('#auth-switch').addEventListener('click', () => render(!register));
+    if (register) form.elements.name.value = context.name ?? '';
+    warning.textContent = notice;
     form.querySelector('.reveal-password input').addEventListener('change', event => {
       form.querySelectorAll('input[name="password"], input[name="confirm"]').forEach(input => {
         input.type = event.target.checked ? 'text' : 'password';
@@ -81,9 +96,18 @@ export async function showAuth(api, ready) {
     form.addEventListener('submit', async event => {
       event.preventDefault();
       warning.textContent = '';
+      const values = Object.fromEntries(new FormData(form));
+      values.email = context.email;
+      if (role) values.role = role;
+      const invalid = validation(values, register);
+      if (invalid) {
+        const [message, field] = invalid;
+        warning.textContent = message;
+        form.querySelector(field)?.focus();
+        return;
+      }
       submit.disabled = true;
       try {
-        const values = Object.fromEntries(new FormData(form));
         const result = await api(register ? 'auth/register' : 'auth/login', values);
         context.hasAccount = true;
         if (result.status === 'pending') {
@@ -100,5 +124,5 @@ export async function showAuth(api, ready) {
       }
     });
   };
-  render(!context.hasAccount);
+  render(!context.hasAccount, sessionNotice);
 }
