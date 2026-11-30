@@ -74,10 +74,23 @@ let catalogLevel = 'subsidiary';
 let catalogQuery = '';
 let catalogView = 'active';
 const accountLabels = { general: 'کل', subsidiary: 'معین', detail: 'تفصیلی' };
-const taggedCode = (name, value, level) => input(name, value, 'dir="ltr" maxlength="32" list="accounts-' + level + '"');
-const accountOptions = () => ['subsidiary', 'detail'].map(level => '<datalist id="accounts-' + level + '">' +
-  accounts.filter(row => row.level === level && !row.archived).map(row => '<option value="' + escape(row.code) + '" label="' + escape(row.name) +
-    '"></option>').join('') + '</datalist>').join('');
+function sepidarOptions(level, current) {
+  const active = accounts.filter(row => row.level === level && !row.archived);
+  const options = [['', 'انتخاب از سپیدار'], ...active.map(row => [row.code, row.code + ' · ' + row.name])];
+  if (current && !active.some(row => row.code === current)) {
+    options.splice(1, 0, [current, current + (accounts.length ? ' · کد قبلی، در فهرست فعال سپیدار نیست' : '')]);
+  }
+  return options.map(([code, title]) => '<option value="' + escape(code) + '"' +
+    (code === current ? ' selected' : '') + '>' + escape(title) + '</option>').join('');
+}
+
+const accountPicker = (name, current, level) => '<select name="' + name + '" data-sepidar-level="' + level + '">' +
+  sepidarOptions(level, current || '') + '</select>';
+function refreshAccountPickers() {
+  for (const picker of document.querySelectorAll('[data-sepidar-level]')) {
+    picker.innerHTML = sepidarOptions(picker.dataset.sepidarLevel, picker.value);
+  }
+}
 const canFinance = () => state?.user.role !== 'custodian' && !simulated;
 const isOwner = () => state?.user.role === 'owner' && !simulated;
 
@@ -247,8 +260,7 @@ function settings() {
     accountsLoaded = true;
     api('catalog').then(rows => {
       accounts = rows;
-      const listing = $('[data-account-options]');
-      if (listing && canFinance()) listing.innerHTML = accountOptions();
+      if (canFinance()) refreshAccountPickers();
     }).catch(() => { accountsLoaded = false; });
   }
   const config = state.config;
@@ -257,8 +269,8 @@ function settings() {
     field('سقف هر هزینه تنخواه‌دار (تومان)', num('ceiling', config.ceiling), 'مبلغ هزینه باید از این عدد کمتر باشد. صفر یعنی ثبت برای تنخواه‌دار بسته است.', true) +
     field('سقف ثبت فقط با فیش (تومان)', num('receipt_only_limit', config.receipt_only_limit), 'تا این مبلغ فاکتور اختیاری است. صفر یعنی فاکتور همیشه الزامی است.', true) +
     field('مانده بستن خودکار روکش (تومان)', num('auto_cover_balance', config.auto_cover_balance), 'وقتی مانده کمتر از این عدد شود، هزینه‌های آماده تحویل می‌شوند. صفر یعنی تحویل دستی.', true) +
-    field('کد معین تنخواه', taggedCode('petty_code', config.petty_code, 'subsidiary')) +
-    field('کد معین مطالبات از تنخواه‌دار', taggedCode('receivable_code', config.receivable_code, 'subsidiary'),
+    field('معین تنخواه در سپیدار', accountPicker('petty_code', config.petty_code, 'subsidiary')) +
+    field('معین مطالبات از تنخواه‌دار در سپیدار', accountPicker('receivable_code', config.receivable_code, 'subsidiary'),
       'بدهی تأییدشده با تفصیلی همان تنخواه‌دار در این حساب ثبت می‌شود.') +
     field('شماره بعدی سند سپیدار', num('next_no', config.next_no)) + '</div>' + submitRow('ذخیره تنظیمات') + '</form></div>');
   const cats = '<div class="wide">' + section('دسته‌های هزینه و کد سپیدار', table(['دسته', 'معین', 'تفصیلی', 'وضعیت', ''],
@@ -276,7 +288,7 @@ function settings() {
       escape(roles[r.role]) + '</td><td>' + btn('بررسی و تأیید', 'enrol', 'secondary compact', '', 'data-id="' +
         escape(r.email) + '"') + '</td></tr>').join(''))) + '</div>' : '';
   return heading('تنظیمات حسابداری', 'سقف ثبت، همکاران و نگاشت حساب‌ها') +
-    '<div class="settings-grid">' + general + fundDetailsPanel() + centersPanel() + catalogPanel() + cats + requests + people + '<div data-account-options>' + accountOptions() + '</div></div>';
+    '<div class="settings-grid">' + general + fundDetailsPanel() + centersPanel() + catalogPanel() + cats + requests + people + '</div>';
 }
 
 function fundDetailsPanel() {
@@ -296,13 +308,13 @@ function fundDetailForm(address) {
   if (!member) return;
   showDialog('کد تفصیلی ' + escape(member.name),
     '<form data-form="detail" data-fund="' + escape(member.email) + '"><p class="sub"><bdi>' + escape(member.email) +
-    '</bdi></p>' + field('کد تفصیلی سپیدار', taggedCode('code', member.detail, 'detail'),
-      'کد همین شخص در سپیدار را وارد کنید.') + submitRow('ذخیره کد تفصیلی') + '</form>');
+    '</bdi></p>' + field('کد تفصیلی سپیدار', accountPicker('code', member.detail, 'detail'),
+      'تفصیلی همین شخص را از فهرست سپیدار انتخاب کنید.') + submitRow('ذخیره کد تفصیلی') + '</form>');
 }
 
 function catalogPanel() {
-  return '<div class="wide">' + section('کدینگ شرکت زریال', '<div class="panel-body"><p class="sub">برای دیدن یا تغییر حساب‌های کل، معین و تفصیلی، کدینگ شرکت را باز کنید.</p></div>',
-    btn('مدیریت کدینگ', 'catalog', 'secondary', 'list')) + '</div>';
+  return '<div class="wide">' + section('کدینگ سپیدار زریال', '<div class="panel-body"><p class="sub">کدهای کل، معین و تفصیلی را از خروجی سپیدار به‌روز کنید. سند تنخواه با همین کدها ساخته می‌شود.</p></div>',
+    btn('مدیریت کدینگ سپیدار', 'catalog', 'secondary', 'list')) + '</div>';
 }
 
 function centersPanel() {
@@ -330,12 +342,13 @@ function centersForm() {
 async function showCatalog() {
   accounts = await api('catalog?all=1');
   accountsLoaded = true;
+  refreshAccountPickers();
   catalogDraft = null;
-  showDialog('کدینگ شرکت زریال', '<div class="actions">' + btn('افزودن حساب', 'catalog-add', 'primary', 'plus') +
+  showDialog('کدینگ سپیدار زریال', '<div class="actions">' + btn('افزودن حساب', 'catalog-add', 'primary', 'plus') +
     '</div><div class="catalog-controls">' + field('سطح حساب', select('catalogLevel', Object.entries(accountLabels), catalogLevel)) +
     field('جست‌وجوی کد یا عنوان', input('catalogQuery', catalogQuery, 'type="search"')) +
     field('وضعیت حساب', select('catalogView', [['active','فعال'],['archived','حذف‌شده']], catalogView)) +
-    '</div><div data-account-rows></div><details class="catalog-import"><summary>ورود فایل کدینگ</summary>' +
+    '</div><div data-account-rows></div><details class="catalog-import"><summary>ورود فایل سپیدار</summary>' +
     '<form data-form="catalog"><div class="stack">' +
     field('فایل کدینگ یا گردش دفتر سپیدار', '<input type="file" name="catalogFile" accept=".xls,.xml,.csv,.tsv" required>',
       'Excel 97–2003، XML یا CSV. اطلاعات فایل به کدینگ اضافه می‌شود و عنوان حساب‌های فعال را به‌روز می‌کند.') +
@@ -608,8 +621,8 @@ function categoryForm(id) {
   const c = state.categories.find(entry => entry.id === id);
   showDialog(c ? 'ویرایش دسته هزینه' : 'افزودن دسته هزینه', '<form data-form="category" data-id="' + escape(c?.id || '') +
     '"><div class="form-grid">' + field('نام دسته', input('name', c?.name, 'required maxlength="80"'), '', true) +
-    field('کد معین سپیدار', taggedCode('code', c?.code, 'subsidiary')) +
-    field('کد تفصیلی سپیدار', taggedCode('detail', c?.detail, 'detail')) +
+    field('کد معین سپیدار', accountPicker('code', c?.code, 'subsidiary')) +
+    field('کد تفصیلی سپیدار', accountPicker('detail', c?.detail, 'detail')) +
     '<label class="wide"><input name="active" type="checkbox"' + (!c || c.active ? ' checked' : '') +
     '> دسته برای ثبت هزینه فعال باشد</label></div>' + submitRow('ذخیره دسته') + '</form>');
 }
@@ -736,7 +749,7 @@ document.addEventListener('submit', async event => {
     review: form.dataset.decision === 'approved' ? 'روکش تأیید شد. سند سپیدار آماده دانلود است.' : 'روکش برای اصلاح برگشت خورد.',
     settings: 'تنظیمات ذخیره شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
     enrol: 'دسترسی همکار فعال شد.', void: 'هزینه لغو شد.',
-    catalog: 'کدینگ شرکت ذخیره شد.',
+    catalog: 'فهرست کدهای سپیدار به‌روز شد.',
     'catalog-account': { add: 'حساب اضافه شد.', edit: 'حساب به‌روز شد.', remove: 'حساب حذف شد.', restore: 'حساب بازیابی شد.' }[form.dataset.operation], centers: 'مراکز هزینه ذخیره شدند.',
     'assign-centers': 'مراکز مجاز تنخواه‌دار ذخیره شدند.', 'center-off': 'مرکز هزینه غیرفعال شد.', 'centers-off': 'مراکز هزینه غیرفعال شدند.',
   };

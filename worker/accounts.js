@@ -75,6 +75,17 @@ export function catalog(db, includeArchived) {
     Number(includeArchived)));
 }
 
+export async function assertSepidarCodes(db, entries) {
+  const codes = entries.filter(entry => entry.code);
+  if (!codes.length) return;
+  const unknown = await stmt(db, `SELECT json_extract(j.value,'$.label') AS label, json_extract(j.value,'$.code') AS code
+    FROM json_each(?) j
+    WHERE NOT EXISTS (SELECT 1 FROM account_catalog a WHERE a.level=json_extract(j.value,'$.level')
+      AND a.code=json_extract(j.value,'$.code') AND a.archived=0)
+    LIMIT 1`, JSON.stringify(codes)).first();
+  if (unknown) throw new ClientError(unknown.label + ' با کد «' + unknown.code + '» در فهرست فعال سپیدار نیست.', 409);
+}
+
 const unreferenced = `NOT (
   (a.level='general' AND EXISTS(SELECT 1 FROM account_catalog WHERE level='subsidiary' AND parent=a.code AND archived=0))
   OR (a.level='subsidiary' AND (

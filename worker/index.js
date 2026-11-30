@@ -2,7 +2,7 @@ import assets from './assets.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { authRoute, signedInMember } from './auth.js';
 import { assignCenters, costCenters, reviewDecisions } from './company.js';
-import { catalog, ensureDefaultCatalog, manageCatalog, saveCatalog } from './accounts.js';
+import { assertSepidarCodes, catalog, ensureDefaultCatalog, manageCatalog, saveCatalog } from './accounts.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
 
@@ -105,13 +105,17 @@ async function configure(db, user, input) {
   requireFinance(user);
   const company = clean(input.company, 'نام مجموعه', 100, false);
   const limit = integer(input.ceiling, 'سقف ثبت', 0);
-  const saved = await stmt(db, 'SELECT receipt_only_limit,auto_cover_balance,receivable_code FROM settings WHERE id=1').first();
+  const saved = await stmt(db, 'SELECT receipt_only_limit,auto_cover_balance,petty_code,receivable_code FROM settings WHERE id=1').first();
   const receiptOnly = integer(input.receipt_only_limit ?? saved.receipt_only_limit, 'سقف ثبت فقط با فیش', 0);
   const lowBalance = integer(input.auto_cover_balance ?? saved.auto_cover_balance, 'مانده بستن خودکار روکش', 0);
   if (limit && receiptOnly >= limit) throw new ClientError('سقف ثبت فقط با فیش باید کمتر از سقف ثبت هر هزینه باشد.');
   const pettyCode = code(input.petty_code, 'کد معین تنخواه');
   const receivable = code(input.receivable_code ?? saved.receivable_code, 'کد معین مطالبات از تنخواه‌دار');
   if (receivable && receivable === pettyCode) throw new ClientError('کد مطالبات و کد تنخواه باید متفاوت باشند.');
+  await assertSepidarCodes(db, [
+    { level: 'subsidiary', code: pettyCode === saved.petty_code ? '' : pettyCode, label: 'معین تنخواه' },
+    { level: 'subsidiary', code: receivable === saved.receivable_code ? '' : receivable, label: 'معین مطالبات تنخواه‌دار' },
+  ]);
   const next = integer(input.next_no, 'شماره بعدی سند', 1, 2147483647);
   await stmt(db, 'UPDATE settings SET company=?,ceiling=?,receipt_only_limit=?,auto_cover_balance=?,petty_code=?,receivable_code=?,next_no=? WHERE id=1',
     company, limit, receiptOnly, lowBalance, pettyCode, receivable, next).run();
@@ -124,6 +128,11 @@ async function category(db, user, input) {
   const detail = code(input.detail, 'کد تفصیلی هزینه');
   const active = input.active === false ? 0 : 1;
   const id = input.id ? clean(input.id, 'شناسه دسته', 45) : crypto.randomUUID();
+  const saved = input.id ? await stmt(db, 'SELECT code,detail FROM categories WHERE id=?', id).first() : null;
+  await assertSepidarCodes(db, [
+    { level: 'subsidiary', code: account === saved?.code ? '' : account, label: 'معین هزینه' },
+    { level: 'detail', code: detail === saved?.detail ? '' : detail, label: 'تفصیلی هزینه' },
+  ]);
   await stmt(db, `INSERT INTO categories(id,name,code,detail,active) VALUES(?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,code=excluded.code,detail=excluded.detail,active=excluded.active`,
   id, name, account, detail, active).run();
@@ -156,6 +165,8 @@ async function setDetail(db, user, input) {
   requireFinance(user);
   const target = await fund(db, user, input.fund);
   const account = code(input.code, 'کد تفصیلی تنخواه‌دار');
+  const saved = await stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target).first();
+  await assertSepidarCodes(db, [{ level: 'detail', code: account === saved?.code ? '' : account, label: 'تفصیلی تنخواه‌دار' }]);
   await stmt(db, `INSERT INTO fund_details(custodian,code) VALUES(?,?)
     ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account).run();
 }
@@ -412,6 +423,11 @@ async function review(db, user, input) {
   if (!pettyCode) throw new ClientError('کد معین تنخواه را در تنظیمات وارد کنید.');
   if (!pettyDetail) throw new ClientError('کد تفصیلی صاحب این تنخواه را در تنظیمات وارد کنید.');
   const mappings = new Map(mappingsResult.results.map(entry => [entry.id, entry]));
+  const usedCodes = [
+    { level: 'subsidiary', code: pettyCode, label: 'معین تنخواه' },
+    { level: 'detail', code: pettyDetail, label: 'تفصیلی صاحب تنخواه' },
+  ];
+  if (hasDebt) usedCodes.push({ level: 'subsidiary', code: receivable, label: 'معین مطالبات تنخواه‌دار' });
   let debtTotal = 0;
   const lines = items.map(item => {
     const center = item.center_code ? ' | مرکز هزینه ' + item.center_code : '';
@@ -423,11 +439,14 @@ async function review(db, user, input) {
     }
     const entry = mappings.get(item.category);
     if (!entry?.code) throw new ClientError('کد معین برای «' + item.category_name + '» در تنظیمات تعریف نشده است.');
+    usedCodes.push({ level: 'subsidiary', code: entry.code, label: 'معین دستهٔ ' + item.category_name },
+      { level: 'detail', code: entry.detail, label: 'تفصیلی دستهٔ ' + item.category_name });
     return { code: entry.code, detail: entry.detail, debit: item.amount * 10, credit: 0,
       description: item.description + center, reference: item.reference };
   });
   lines.push({ code: pettyCode, detail: pettyDetail, debit: 0, credit: cover.total * 10,
     description: 'هزینه‌های روکش تنخواه ' + (cover.number ?? cover.seq), reference: '' });
+  await assertSepidarCodes(db, usedCodes);
   const result = await db.batch([
     stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,voucher_no=?,voucher_date=?,voucher=?,debt_total=?,decisions=?
       WHERE id=? AND status='submitted'`, user.email, reviewed, voucherNo, voucherDate, JSON.stringify(lines), debtTotal, JSON.stringify(decisions), cover.id),
