@@ -60,7 +60,6 @@ const empty = (glyph, title, hint, action = '') => '<div class="empty"><span cla
 
 let state;
 let selectedFund = '';
-let simulated = false;
 let activePage = 'dashboard';
 let loadCounter = 0;
 let moreFlags = {};
@@ -92,8 +91,8 @@ function refreshAccountPickers() {
     picker.innerHTML = sepidarOptions(picker.dataset.sepidarLevel, picker.value);
   }
 }
-const canFinance = () => Boolean(state && state.user.role !== 'custodian' && !simulated);
-const isOwner = () => state?.user.role === 'owner' && !simulated;
+const canFinance = () => state?.user.role === 'owner' || state?.user.role === 'accountant';
+const isOwner = () => state?.user.role === 'owner';
 
 async function api(route, body) {
   const headers = body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
@@ -136,7 +135,6 @@ async function load(afterAuth = false) {
       accounts = [];
       accountsLoaded = false;
       selectedFund = '';
-      simulated = false;
       view.replaceChildren();
       dialog.close();
       const notice = afterAuth ? 'نشست ورود در این صفحه فعال نشد. تنخواه را در تب جدا باز کنید و با رمز خود وارد شوید.' : '';
@@ -157,12 +155,11 @@ function render() {
     '<a href="#' + key + '"' + (key === activePage ? ' aria-current="page"' : '') + '>' + icon(glyph) + '<span>' + label + '</span></a>').join('');
   const username = state.user.name || state.user.email;
   $('#account').innerHTML = '<span class="avatar">' + escape(username[0]) + '</span><div><strong>' + escape(username) + '</strong><small>' +
-    escape(simulated ? 'نمای تنخواه‌دار' : roles[state.user.role]) + '</small></div>';
+    escape(roles[state.user.role]) + '</small></div>';
   $('#crumb').textContent = pages[activePage][0] + (state.config.company ? ' · ' + state.config.company : '');
   const funds = state.members.filter(m => m.role !== 'accountant' || m.email === state.target).map(m => [m.email, m.name]);
   $('#top-actions').innerHTML = (canFinance() && funds.length > 1 ? '<label aria-label="انتخاب تنخواه">' +
     select('activeFund', funds, state.target) + '</label>' : '') +
-    (state.user.role === 'owner' ? btn(simulated ? 'نمای حسابدار' : 'نمای تنخواه‌دار', 'switch', 'secondary compact') : '') +
     btn('راهنما', 'tour', 'secondary compact') + btn('خروج', 'logout', 'secondary compact');
   const views = { dashboard, expenses, charges, covers, settings };
   view.innerHTML = views[activePage]();
@@ -889,11 +886,6 @@ document.addEventListener('click', async event => {
       case 'tour-prev': showTour(tourIndex - 1); break;
       case 'tour-next': showTour(tourIndex + 1); break;
       case 'tour-finish': dialog.close(); break;
-      case 'switch':
-        simulated = !simulated;
-        selectedFund = '';
-        await load();
-        break;
       case 'logout':
         await api('auth/logout', {});
         accounts = [];
