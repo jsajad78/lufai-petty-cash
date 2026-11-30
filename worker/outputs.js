@@ -41,7 +41,7 @@ export function coverPage(cover, bundled = false) {
   const items = s.items.map((item, i) =>
     '<tr><td>' + money(i + 1) + '</td><td>' + e(item.date) + (item.created ? '<br><small>ثبت ' + dateText(new Date(item.created)) + '</small>' : '') +
     '</td><td>' + e(item.category_name) + (item.center_name ? '<br>' + e(item.center_name) + ' · ' + e(item.center_code) : '') +
-    '</td><td>' + e(item.description) + (cover.decisions?.[item.seq] ? '<br><strong>بدهی شخصی</strong> ' + e(cover.decisions[item.seq]) : '') + '</td><td>' + e(methods[item.method]) + (item.reference ? '<br>' + e(item.reference) : '') +
+    '</td><td>' + e(item.description) + (cover.decisions?.[item.seq] ? '<br><strong>' + (cover.flagged_total ? 'خط قرمز' : 'بدهی شخصی') + '</strong> ' + e(cover.decisions[item.seq]) : '') + '</td><td>' + e(methods[item.method]) + (item.reference ? '<br>' + e(item.reference) : '') +
     '</td><td class="num">' + money(item.amount) + '</td><td>' + evidenceLinks(item, bundled) + '</td></tr>').join('');
   return `<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
     <title>روکش تنخواه ${money(coverNumber(cover))}</title><style>
@@ -62,6 +62,7 @@ export function coverPage(cover, bundled = false) {
     <section><span>تنخواه‌دار <b>${e(s.custodian)}</b></span><span>تاریخ تحویل <b>${dateText(new Date(cover.created))}</b></span>
     <span>وضعیت <b>${statuses[cover.status]}</b></span>${cover.voucher_no ? '<span>سند سپیدار <b>' + money(cover.voucher_no) + '</b></span>' : ''}</section>
     ${cover.reason ? '<p>دلیل برگشت ' + e(cover.reason) + '</p>' : ''}
+    ${cover.flagged_total ? '<p>مبلغ خطوط قرمز ' + money(cover.flagged_total) + ' تومان · هزینه پذیرفته‌شده ' + money(cover.total - cover.flagged_total) + ' تومان</p>' : ''}
     ${cover.debt_total ? '<p>بدهی شخصی ' + money(cover.debt_total) + ' تومان · هزینه پذیرفته‌شده ' + money(cover.total - cover.debt_total) + ' تومان</p>' : ''}
     <div class="table"><table><thead><tr><th>ردیف</th><th>تاریخ</th><th>دسته هزینه</th><th>شرح</th><th>پرداخت و مرجع</th><th>مبلغ (تومان)</th><th>ضمائم</th></tr></thead>
     <tbody>${items}</tbody><tfoot><tr><td colspan="5">جمع کل</td><td class="num">${money(cover.total)}</td><td>${money(s.items.reduce((n, i) => n + 1 + i.invoices.length, 0))} فایل</td></tr></tfoot></table></div>

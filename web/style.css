@@ -248,3 +248,5 @@ label.auth-field input{height:43px;border-color:#dfd2df;background:#fdfbfc}
 .catalog-controls{grid-template-columns:minmax(95px,1fr) minmax(140px,2fr) minmax(95px,1fr)}
 .catalog-row-actions{flex-wrap:nowrap;white-space:nowrap}
 @media(max-width:600px){.catalog-controls{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.catalog-controls .field:nth-child(2){grid-column:1/-1;grid-row:2}}
+
+.pill.flagged{background:#fff0ed;color:#8c3128}

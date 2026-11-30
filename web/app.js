@@ -17,7 +17,7 @@ const dateFormat = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'As
 const chron = value => dateFormat.format(new Date(value));
 const roles = { owner: 'مالک و حسابدار', accountant: 'حسابدار', custodian: 'تنخواه‌دار' };
 const pay = { transfer: 'انتقال بانکی', paper: 'فیش کاغذی', card: 'کارتخوان', cash: 'نقدی' };
-const statusLabels = { ready: 'آماده تحویل', correct: 'نیاز به اصلاح', void: 'لغو شده', submitted: 'در انتظار بررسی', approved: 'تأیید شده', returned: 'برگشت خورده', debt: 'بدهی شخصی' };
+const statusLabels = { ready: 'آماده تحویل', correct: 'نیاز به اصلاح', void: 'لغو شده', submitted: 'در انتظار بررسی', approved: 'تأیید شده', returned: 'برگشت خورده', debt: 'بدهی شخصی', flagged: 'خط قرمز' };
 const pages = { dashboard: ['نمای کلی', 'home'], expenses: ['هزینه‌ها', 'expense'], charges: ['شارژها', 'wallet'], covers: ['روکش و اسناد', 'folder'], settings: ['تنظیمات', 'settings'] };
 const paths = {
   home: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
@@ -73,6 +73,7 @@ let catalogDraft = null;
 let catalogLevel = 'subsidiary';
 let catalogQuery = '';
 let catalogView = 'active';
+let exceptionData;
 const accountLabels = { general: 'کل', subsidiary: 'معین', detail: 'تفصیلی' };
 function sepidarOptions(level, current) {
   const active = accounts.filter(row => row.level === level && !row.archived);
@@ -171,6 +172,9 @@ function heading(title, sub, actions = '') {
 }
 
 const newExpense = () => btn('ثبت هزینه', 'new-expense', 'primary', 'plus');
+const canDeclare = () => state.user.role !== 'accountant' && state.target === state.user.email;
+const newWithdrawal = () => canDeclare() ? btn('اعلام برداشت شخصی', 'new-withdrawal', 'secondary', 'wallet') : '';
+const availableCash = () => state.summary.charged - state.summary.spent - state.summary.personal;
 const newCharge = () => canFinance() ? btn('ثبت شارژ', 'new-charge', 'secondary', 'wallet') : '';
 const newCover = () => btn('ساخت و تحویل روکش', 'new-cover', 'secondary', 'folder', state.summary.ready ? '' : 'disabled');
 const coverNumber = cover => cover.number ?? cover.seq;
@@ -178,11 +182,11 @@ const pager = name => moreFlags[name] ? '<div class="pager">' + btn('نمایش 
 
 function dashboard() {
   const s = state.summary;
+  const followUp = canFinance() ? state.followUp : s;
   const metrics = [
-    ['مانده قابل مصرف', s.charged - s.spent, 'wallet', 'با کسر هزینه‌های ثبت‌شده'],
+    ['مانده قابل مصرف', availableCash(), 'wallet', 'با کسر پرداخت‌ها و برداشت‌های باز'],
     ['مجموع شارژها', s.charged, 'plus', 'شارژ ثبت‌شده توسط حسابدار'],
-    ['پرداخت‌های ثبت‌شده', s.spent, 'expense', fm(s.approved) + ' تومان هزینه تأییدشده' +
-      (s.debt ? ' · ' + fm(s.debt) + ' تومان بدهی ثبت‌شده' : '')],
+    ['پرداخت‌های ثبت‌شده', s.spent, 'expense', fm(s.approved) + ' تومان هزینه تأییدشده'],
   ].map(([label, value, glyph, note]) => '<article class="metric"><div class="metric-head"><span class="tile-icon">' + icon(glyph) + '</span>' + label +
     '</div><strong class="metric-value">' + fm(value) + ' <small>تومان</small></strong><span class="metric-note">' + note + '</span></article>').join('');
   const checkItems = [
@@ -194,8 +198,12 @@ function dashboard() {
     ...(state.config.auto_cover_balance ? [['بستن خودکار روکش', 'وقتی مانده کمتر از ' + fm(state.config.auto_cover_balance) + ' تومان شود.']] : []),
   ].map(([title, description]) => '<div class="check-row">' + icon('check') + '<div><strong>' + title + '</strong><small>' + description + '</small></div></div>').join('');
   const latest = state.expenses.slice(0, 5);
-  return heading('نمای کلی تنخواه', 'هزینه‌ها، مانده و روکش‌های همین تنخواه', newCharge() + newExpense()) +
+  return heading('نمای کلی تنخواه', 'هزینه‌ها، مانده و روکش‌های همین تنخواه', newCharge() + newWithdrawal() + newExpense()) +
     '<div class="overview">' + metrics + '</div>' + reviewQueue() +
+    '<div class="review-inbox">' + section('خط قرمزها و برداشت‌های شخصی',
+      '<div class="panel-body cover-meta"><span><b>' + fm(followUp.flagged) + '</b> ردیف خط قرمز</span><span><b>' + fm(followUp.personal) +
+      '</b> تومان برداشت شخصی در انتظار وصول</span></div>',
+      btn('مشاهده و پیگیری', 'exceptions', 'secondary compact')) + '</div>' +
     (canFinance() && !state.config.ceiling ? '<p class="callout alert" style="margin-bottom:14px">برای شروع، <a href="#settings">سقف ثبت تنخواه‌دار</a> را مشخص کنید.</p>' : '') +
     '<div class="dash-grid">' + section('آخرین هزینه‌ها', latest.length ? expenseTable(latest, true)
       : empty('expense', 'هنوز هزینه‌ای ثبت نشده', 'بعد از شارژ تنخواه می‌توانید اولین هزینه و مدارکش را ثبت کنید.'), link('همه هزینه‌ها', '#expenses', 'secondary compact')) +
@@ -229,7 +237,7 @@ function expenseTable(items, compact = false) {
 }
 
 function expenses() {
-  return heading('هزینه‌ها', 'ثبت و پیگیری هزینه‌های تنخواه', newCover() + newExpense()) +
+  return heading('هزینه‌ها', 'ثبت و پیگیری هزینه‌های تنخواه', newCover() + newWithdrawal() + newExpense()) +
     section('فهرست هزینه‌ها', state.expenses.length ? expenseTable(state.expenses) + pager('expenses')
       : empty('expense', 'هزینه‌ای ثبت نشده', 'مدرک پرداخت را با دوربین یا از گالری اضافه کنید.', newExpense()));
 }
@@ -270,8 +278,6 @@ function settings() {
     field('سقف ثبت فقط با فیش (تومان)', num('receipt_only_limit', config.receipt_only_limit), 'تا این مبلغ فاکتور اختیاری است. صفر یعنی فاکتور همیشه الزامی است.', true) +
     field('مانده بستن خودکار روکش (تومان)', num('auto_cover_balance', config.auto_cover_balance), 'وقتی مانده کمتر از این عدد شود، هزینه‌های آماده تحویل می‌شوند. صفر یعنی تحویل دستی.', true) +
     field('معین تنخواه در سپیدار', accountPicker('petty_code', config.petty_code, 'subsidiary')) +
-    field('معین مطالبات از تنخواه‌دار در سپیدار', accountPicker('receivable_code', config.receivable_code, 'subsidiary'),
-      'بدهی تأییدشده با تفصیلی همان تنخواه‌دار در این حساب ثبت می‌شود.') +
     field('شماره بعدی سند سپیدار', num('next_no', config.next_no)) + '</div>' + submitRow('ذخیره تنظیمات') + '</form></div>');
   const cats = '<div class="wide">' + section('دسته‌های هزینه و کد سپیدار', table(['دسته', 'معین', 'تفصیلی', 'وضعیت', ''],
     state.categories.map(c => '<tr><td>' + escape(c.name) + '</td><td><bdi>' + escape(c.code || '—') + '</bdi></td><td><bdi>' +
@@ -468,13 +474,58 @@ function showExpense(row) {
     ' تومان</b><span>' + 'تاریخ هزینه ' + days(row.date) + '</span><span>ثبت در ' + chron(row.created) + '</span></div><div><h3>' + escape(row.description) + '</h3><p>' + escape(row.category_name) +
     ' · ' + escape(pay[row.method]) + (row.reference ? ' · ' + escape(row.reference) : '') + '</p></div>' +
     (row.center_name ? '<p>مرکز هزینه ' + escape(row.center_name) + ' · <bdi>' + escape(row.center_code) + '</bdi></p>' : '') +
-    (row.debt_reason ? '<p class="callout alert">دلیل ثبت بدهی ' + escape(row.debt_reason) + '</p>' : '') +
+    (row.debt_reason ? '<p class="callout alert">' + (row.status === 'flagged' ? 'دلیل خط قرمز ' : 'دلیل ثبت بدهی ') + escape(row.debt_reason) + '</p>' : '') +
     (row.invoice_waiver_limit != null ? '<p class="callout">ثبت فقط با فیش؛ سقف مجاز در زمان ثبت ' + fm(row.invoice_waiver_limit) + ' تومان</p>' : '') +
     '<div class="file-links">' + docs + '</div><div class="actions">' +
     btn('سوابق ثبت و ضمائم', 'expense-history', 'secondary', '', 'data-id="' + row.id + '"') +
     (row.cover_id ? btn('مشاهده روکش', 'show-cover', 'secondary', '', 'data-id="' + row.cover_id + '"') : '') +
     (edit ? btn('ویرایش هزینه', 'edit-expense', 'primary', '', 'data-id="' + row.id + '"') +
       btn('لغو هزینه', 'void', 'danger', '', 'data-id="' + row.id + '"') : '') + '</div></div>');
+}
+
+async function showExceptions() {
+  const target = state.target;
+  const financeView = canFinance();
+  const query = financeView ? { all: '1' } : { fund: target };
+  const { flagged, withdrawals } = await api('exceptions?' + new URLSearchParams(query));
+  if (target !== state.target || financeView !== canFinance()) return;
+  exceptionData = withdrawals;
+  const fundName = financeView ? 'همه تنخواه‌داران' : state.members.find(person => person.email === target)?.name || target;
+  const ownerLabel = entry => financeView ? escape(entry.name) + ' · ' : '';
+  const flaggedRows = flagged.map(entry => '<div class="cover-line"><strong>' + escape(entry.description) + '</strong>' +
+    '<b class="amount">' + fm(entry.amount) + ' تومان</b><p class="sub">' + ownerLabel(entry) + days(entry.date) + ' · روکش ' + fm(entry.number) +
+    '</p><p class="callout alert">' + escape(entry.reason) + '</p>' +
+    btn('مدارک روکش', 'show-cover', 'secondary compact', '', 'data-id="' + entry.cover_id + '"') + '</div>').join('');
+  const withdrawalRows = withdrawals.map(entry => '<div class="cover-line"><strong>' + escape(entry.description) + '</strong>' +
+    '<b class="amount">' + fm(entry.amount) + ' تومان</b><p class="sub">' + ownerLabel(entry) + days(entry.date) + ' · پیگیری ' + escape(entry.reference) +
+    '</p><div class="file-links">' + evidenceLink({ key: entry.payment, name: entry.filename }, 'فیش برداشت') + '</div>' +
+    (entry.returned_at ? '<p class="sub">برگشت ثبت شد ' + chron(entry.returned_at) + ' · ' + escape(entry.returned_reference) + '</p>' :
+      '<p class="callout alert">در انتظار وصول از تنخواه‌دار</p>' + (canFinance() ?
+        btn('ثبت برگشت وجه به تنخواه', 'withdrawal-return', 'secondary compact', '', 'data-id="' + entry.id + '"') : '')) + '</div>').join('');
+  showDialog('خط قرمزها و برداشت‌های شخصی', '<div class="stack"><p class="sub">' + escape(fundName) + '</p>' + newWithdrawal() +
+    '<h3>ردیف‌های خط قرمز</h3>' + (flaggedRows || '<p class="sub">ردیفی علامت‌گذاری نشده است.</p>') +
+    '<h3>برداشت‌های اعلام‌شده به حساب شخصی</h3>' + (withdrawalRows || '<p class="sub">برداشت شخصی ثبت نشده است.</p>') + '</div>');
+}
+
+function withdrawalForm() {
+  if (!canDeclare()) return;
+  showDialog('اعلام برداشت شخصی', '<form data-form="withdrawal" data-op="' + crypto.randomUUID() + '"><div class="form-grid">' +
+    '<p class="callout wide">اگر از کارت تنخواه برای مورد شخصی برداشت شده، مبلغ را به حساب شخصی‌ات اعلام کن تا حسابدار برای وصول پیگیری کند.</p>' +
+    field('مبلغ برداشت (تومان)', num('amount')) + field('تاریخ برداشت', dateInput(state.today)) +
+    field('شماره پیگیری برداشت', input('reference', '', 'required maxlength="100"'), '', true) +
+    field('شرح برداشت', area('description'), '', true) +
+    '<div class="wide">' + evidencePicker('payment', 'فیش برداشت', 'فیش دستگاه یا رسید بانکی', icon) + '</div></div>' +
+    submitRow('اعلام به حساب شخصی‌ام') + '</form>');
+  connectEvidence(dialogBody.querySelector('form'));
+}
+
+function withdrawalReturn(id) {
+  const entry = exceptionData?.find(row => row.id === id && !row.returned_at);
+  if (!entry || !canFinance()) return;
+  showDialog('ثبت برگشت وجه', '<form data-form="withdrawal-return" data-fund="' + escape(entry.custodian) +
+    '" data-id="' + id + '"><p class="sub">' + fm(entry.amount) + ' تومان به ماندهٔ تنخواه برمی‌گردد.</p>' +
+    field('شماره پیگیری وجه برگشتی', input('reference', '', 'required maxlength="100"')) +
+    submitRow('تأیید برگشت واقعی وجه', btn('بازگشت', 'exceptions', 'secondary')) + '</form>');
 }
 
 async function showExpenseHistory(row) {
@@ -500,7 +551,7 @@ function expenseForm(row) {
     row?.payment_file ? 'مدرک قبلی محفوظ است. فایل جدید آن را جایگزین می‌کند.' : 'فیش، رسید انتقال یا رسید کارتخوان', icon);
   const second = evidencePicker('invoice', 'فاکتور',
     row?.invoice_files.length ? 'افزودن فایل جدید جایگزین فاکتورهای فعلی می‌شود.' : 'فاکتور دست‌نویس، چاپی، پیش‌فاکتور تأییدشده یا PDF', icon);
-  const available = state.summary.charged - state.summary.spent + (row?.amount || 0);
+  const available = availableCash() + (row?.amount || 0);
   showDialog(row ? 'ویرایش هزینه' : 'ثبت هزینه', '<form data-form="expense" data-op="' + crypto.randomUUID() + '" data-existing="' +
     (row?.id || '') + '" data-rev="' + (row?.rev || '') + '" data-payment="' + Number(Boolean(row?.payment_file)) +
     '" data-invoices="' + Number(Boolean(row?.invoice_files.length)) + '"><div class="expense-balance">مانده قابل مصرف <b>' +
@@ -571,18 +622,20 @@ async function showCover(id) {
     evidenceLink(r.proof, 'مدرک پرداخت') + r.invoices.map((f, i) => evidenceLink(f, r.invoices.length === 1 ? 'فاکتور' : 'فاکتور ' + fm(i + 1))).join('') +
     '</div>' + (r.created ? '<p class="sub">ثبت در ' + chron(r.created) + '</p>' : '') +
     (r.center_name ? '<p class="sub">مرکز هزینه ' + escape(r.center_name) + ' · <bdi>' + escape(r.center_code) + '</bdi></p>' : '') +
-    (c.decisions[r.seq] ? '<p class="callout alert">بدهی شخصی · ' + escape(c.decisions[r.seq]) + '</p>' : '') +
+    (c.decisions[r.seq] ? '<p class="callout alert">' + (c.flagged_total ? 'خط قرمز · ' : 'بدهی شخصی · ') + escape(c.decisions[r.seq]) + '</p>' : '') +
     (r.invoice_waiver_limit != null ? '<p class="sub">ثبت فقط با فیش تا سقف ' + fm(r.invoice_waiver_limit) + ' تومان</p>' : '') +
     '</div>').join('');
   const print = '<a class="btn secondary" href="' + url + '/print" target="_blank" rel="noopener">' + icon('print') + 'روکش چاپی</a>';
   const outputs = '<div class="actions">' + print + link('روکش و ضمائم (ZIP)', url + '/bundle', 'secondary', 'download') +
-    (canFinance() && c.status === 'approved' ? link('سند سپیدار (XLS)', url + '/xls', 'primary', 'download') : '') + '</div>';
+    (canFinance() && c.status === 'approved' && c.voucher_no ? link('سند سپیدار (XLS)', url + '/xls', 'primary', 'download') : '') + '</div>';
   const controls = canFinance() && c.status === 'submitted' ? '<div class="actions">' +
-    btn('تأیید و ساخت سند', 'approve', 'primary', 'check', 'data-id="' + c.id + '"') +
+    btn('بررسی ردیف‌ها', 'approve', 'primary', 'check', 'data-id="' + c.id + '"') +
     btn('برگشت برای اصلاح', 'return', 'danger', '', 'data-id="' + c.id + '"') + '</div>' : '';
   showDialog('روکش تنخواه شماره ' + fm(coverNumber(c)), '<div class="stack"><div class="cover-meta">' + badge(c.status) + '<b>' + fm(c.total) +
     ' تومان</b><span>' + escape(c.snapshot.custodian) + '</span><span>' + chron(c.created) + '</span></div>' +
     (c.balance_at_close != null ? '<p class="sub">بستن خودکار در مانده ' + fm(c.balance_at_close) + ' تومان</p>' : '') +
+    (c.flagged_total ? '<p class="callout alert">خط قرمز ' + fm(c.flagged_total) + ' تومان · هزینه پذیرفته‌شده ' +
+      fm(c.total - c.flagged_total) + ' تومان</p>' : '') +
     (c.debt_total ? '<p class="callout alert">بدهی شخصی تأییدشده ' + fm(c.debt_total) + ' تومان · هزینه پذیرفته‌شده ' +
       fm(c.total - c.debt_total) + ' تومان</p>' : '') +
     (c.reason ? '<p class="callout alert">دلیل برگشت ' + escape(c.reason) + '</p>' : '') + outputs + controls + docs + '</div>');
@@ -591,27 +644,31 @@ async function showCover(id) {
 async function reviewForm(id, action) {
   const approve = action === 'approved';
   const cover = approve ? await api('cover/' + id) : null;
-  const debtChoices = cover ? '<fieldset class="wide review-decisions"><legend>مغایرت مدارک</legend><p class="sub">' +
-    'اگر مغایرت قطعی است، ردیف و دلیل را ثبت کنید. مبلغ آن ردیف به حساب مطالبات از تنخواه‌دار می‌رود.</p>' +
-    cover.snapshot.items.map(r => '<div class="cover-line"><label><input type="checkbox" name="debt" value="' + r.seq +
-      '"> بدهی شخصی · ' + escape(r.description) + ' · ' + fm(r.amount) + ' تومان</label>' +
+  const flagChoices = cover ? '<fieldset class="wide review-decisions"><legend>خط قرمزها</legend><p class="sub">' +
+    'ردیف‌های نیازمند پیگیری را علامت بزنید و دلیل بنویسید. خروجی سپیدار فقط شامل هزینه‌های پذیرفته‌شده است.</p>' +
+    cover.snapshot.items.map(r => '<div class="cover-line"><label><input type="checkbox" name="flag" value="' + r.seq +
+      '"> خط قرمز · ' + escape(r.description) + ' · ' + fm(r.amount) + ' تومان</label>' +
       '<div class="file-links">' + evidenceLink(r.proof, 'فیش') +
       r.invoices.map((f, i) => evidenceLink(f, 'فاکتور ' + fm(i + 1))).join('') + '</div>' +
-      field('دلیل مغایرت', input('reason-' + r.seq, '', 'maxlength="250" disabled')) + '</div>').join('') + '</fieldset>' : '';
-  showDialog(approve ? 'تأیید روکش و ساخت سند' : 'برگشت روکش برای اصلاح', '<form data-form="review" data-id="' + id +
+      field('دلیل خط قرمز', input('reason-' + r.seq, '', 'maxlength="250" disabled')) + '</div>').join('') + '</fieldset>' : '';
+  showDialog(approve ? 'بررسی روکش' : 'برگشت روکش برای اصلاح', '<form data-form="review" data-id="' + id +
     '" data-decision="' + action + '"><div class="form-grid">' + (approve
-      ? field('شماره سند سپیدار', num('number', state.config.next_no), 'شماره را با دفتر سپیدار تطبیق دهید.') +
-        field('تاریخ شمسی سند', dateInput(state.today)) +
-        '<p class="callout wide">ردیف‌های پذیرفته‌شده در حساب هزینه و مغایرت‌های تأییدشده در حساب مطالبات بدهکار می‌شوند. فایل سپیدار به ریال است.</p>' + debtChoices
-      : field('دلیل برگشت به تنخواه‌دار', area('reason'), '', true)) + '</div>' + submitRow(approve ? 'تأیید و ساخت سند' : 'برگشت برای اصلاح',
+      ? '<div class="wide form-grid" data-voucher-fields>' +
+        field('شماره سند سپیدار', num('number', state.config.next_no), 'شماره را با دفتر سپیدار تطبیق دهید.') +
+        field('تاریخ شمسی سند', dateInput(state.today)) + '</div>' + flagChoices
+      : field('دلیل برگشت به تنخواه‌دار', area('reason'), '', true)) + '</div>' + submitRow(approve ? 'ثبت بررسی' : 'برگشت برای اصلاح',
       btn('بازگشت به روکش', 'show-cover', 'secondary', '', 'data-id="' + id + '"')) + '</form>');
   if (approve) {
     const form = dialogBody.querySelector('form');
     form.addEventListener('change', event => {
-      if (event.target.name !== 'debt') return;
+      if (event.target.name !== 'flag') return;
       const reason = form.elements['reason-' + event.target.value];
       reason.disabled = !event.target.checked;
       reason.required = event.target.checked;
+      const allFlagged = form.querySelectorAll('[name=flag]:checked').length === cover.snapshot.items.length;
+      form.querySelector('[data-voucher-fields]').hidden = allFlagged;
+      form.elements.number.disabled = allFlagged;
+      form.elements.date.disabled = allFlagged;
       if (event.target.checked) reason.focus();
     });
   }
@@ -682,6 +739,9 @@ document.addEventListener('click', async event => {
       }
       case 'close': dialog.close(); break;
       case 'new-expense': expenseForm(); break;
+      case 'new-withdrawal': withdrawalForm(); break;
+      case 'exceptions': await showExceptions(); break;
+      case 'withdrawal-return': withdrawalReturn(id); break;
       case 'show-expense': showExpense(r); break;
       case 'expense-history': await showExpenseHistory(r); break;
       case 'catalog': await showCatalog(); break;
@@ -745,8 +805,9 @@ document.addEventListener('submit', async event => {
   const data = new FormData(form);
   const body = { ...Object.fromEntries(data), fund: form.dataset.fund ?? state.target };
   const messages = {
+    withdrawal: 'برداشت شخصی برای پیگیری حسابدار ثبت شد.', 'withdrawal-return': 'برگشت وجه ثبت شد.',
     expense: 'هزینه و مدارک ثبت شد.', charge: 'شارژ ثبت شد و مانده افزایش یافت.', cover: 'روکش و ضمائم به حسابدار تحویل شد.',
-    review: form.dataset.decision === 'approved' ? 'روکش تأیید شد. سند سپیدار آماده دانلود است.' : 'روکش برای اصلاح برگشت خورد.',
+    review: form.dataset.decision === 'approved' ? (data.has('number') ? 'بررسی ثبت شد. سند هزینه‌های پذیرفته‌شده آماده است.' : 'خط قرمزها ثبت شدند.') : 'روکش برای اصلاح برگشت خورد.',
     settings: 'تنظیمات ذخیره شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
     enrol: 'دسترسی همکار فعال شد.', void: 'هزینه لغو شد.',
     catalog: 'فهرست کدهای سپیدار به‌روز شد.',
@@ -770,6 +831,10 @@ document.addEventListener('submit', async event => {
       data.set('rev', form.dataset.rev);
       data.set('mode', canFinance() ? 'finance' : 'custodian');
       result = await api(name, data);
+    } else if (name === 'withdrawal') {
+      addEvidence(form, data, { paymentSaved: false, invoicesSaved: false, invoiceRequired: false });
+      data.set('id', form.dataset.op);
+      result = await api('withdrawal', data);
     } else if (name === 'catalog-account') {
       const { operation, original, level } = form.dataset;
       result = await api('catalog/account', {
@@ -786,7 +851,7 @@ document.addEventListener('submit', async event => {
       if (form.dataset.rev) body.rev = form.dataset.rev;
       if (name === 'review') {
         body.action = form.dataset.decision;
-        body.debts = Object.fromEntries(data.getAll('debt').map(seq => [seq, data.get('reason-' + seq)]));
+        body.flags = Object.fromEntries(data.getAll('flag').map(seq => [seq, data.get('reason-' + seq)]));
       }
       if (name === 'centers') {
         body.entries = String(data.get('entries')).split(/\r?\n/).filter(line => line.trim()).map(line => {
@@ -803,7 +868,7 @@ document.addEventListener('submit', async event => {
       }
       if (name === 'category') body.active = data.has('active');
       if (name === 'cover') body.expenses = data.getAll('expense');
-      const paths = { 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
+      const paths = { 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
       result = name === 'enrol' ? await api('member/approve', { email: form.dataset.id }) : await api(paths[name] ?? name, body);
     }
     if (form.closest('dialog') && dialog.open) dialog.close();
@@ -813,6 +878,7 @@ document.addEventListener('submit', async event => {
     if (name === 'cover' || closed.length) location.hash = 'covers';
     await load();
     if (closed.length === 1) await showCover(closed[0].id);
+    else if (name === 'withdrawal' || name === 'withdrawal-return') await showExceptions();
     else if (name === 'catalog' || name === 'catalog-account') await showCatalog();
     else if (name === 'cover' || name === 'review') await showCover(result.id || form.dataset.id);
   } catch (error) {

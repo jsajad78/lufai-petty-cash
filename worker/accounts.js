@@ -89,7 +89,7 @@ export async function assertSepidarCodes(db, entries) {
 const unreferenced = `NOT (
   (a.level='general' AND EXISTS(SELECT 1 FROM account_catalog WHERE level='subsidiary' AND parent=a.code AND archived=0))
   OR (a.level='subsidiary' AND (
-    EXISTS(SELECT 1 FROM settings WHERE petty_code=a.code OR receivable_code=a.code)
+    EXISTS(SELECT 1 FROM settings WHERE petty_code=a.code)
     OR EXISTS(SELECT 1 FROM categories WHERE code=a.code)
   ))
   OR (a.level='detail' AND (

@@ -3,6 +3,7 @@ import { ClientError, clean, code, date, dateText, deny, digits, email, integer,
 import { authRoute, signedInMember } from './auth.js';
 import { assignCenters, costCenters, reviewDecisions } from './company.js';
 import { assertSepidarCodes, catalog, ensureDefaultCatalog, manageCatalog, saveCatalog } from './accounts.js';
+import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
 
@@ -32,22 +33,23 @@ async function state(db, user, address) {
       Number(finance(user)), Number(user.role === 'owner'), Number(finance(user)), user.email),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target),
     stmt(db, `SELECT e.*, k.name AS category_name, c.status AS cover_status,
-      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,
+      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,c.flagged_total AS cover_flagged_total,
       (SELECT json_object('key',key,'name',name,'type',type) FROM attachments WHERE key=e.payment) AS payment_file,
       (SELECT json_group_array(json_object('key',a.key,'name',a.name,'type',a.type))
         FROM json_each(e.invoices) j JOIN attachments a ON a.key=j.value) AS invoice_files
       FROM expenses e JOIN categories k ON k.id=e.category LEFT JOIN covers c ON c.id=e.cover_id
       WHERE e.custodian=? ORDER BY e.seq DESC LIMIT 201`, target),
     stmt(db, 'SELECT seq,id,amount,date,method,reference,description,created FROM charges WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
-    stmt(db, 'SELECT seq,id,number,balance_at_close,status,total,debt_total,created,reviewed,reason,voucher_no,json_array_length(snapshot,\'$.items\') AS item_count FROM covers WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
+    stmt(db, 'SELECT seq,id,number,balance_at_close,status,total,debt_total,flagged_total,created,reviewed,reason,voucher_no,json_array_length(snapshot,\'$.items\') AS item_count FROM covers WHERE custodian=? ORDER BY seq DESC LIMIT 201', target),
     stmt(db, `SELECT
       (SELECT COALESCE(SUM(amount),0) FROM charges WHERE custodian=?) AS charged,
       COALESCE(SUM(CASE WHEN e.state<>'void' THEN e.amount ELSE 0 END),0) AS spent,
       COALESCE(SUM(CASE WHEN c.status='approved' AND json_extract(c.decisions,'$."'||e.seq||'"') IS NULL THEN e.amount ELSE 0 END),0) AS approved,
-      COALESCE(SUM(CASE WHEN c.status='approved' AND json_extract(c.decisions,'$."'||e.seq||'"') IS NOT NULL THEN e.amount ELSE 0 END),0) AS debt,
+      (SELECT COALESCE(SUM(amount),0) FROM personal_withdrawals WHERE custodian=? AND returned_at IS NULL) AS personal,
+      COALESCE(SUM(CASE WHEN c.flagged_total>0 AND json_extract(c.decisions,'$."'||e.seq||'"') IS NOT NULL THEN 1 ELSE 0 END),0) AS flagged,
       COALESCE(SUM(CASE WHEN e.state='ready' AND e.cover_id IS NULL THEN 1 ELSE 0 END),0) AS ready,
       (SELECT COUNT(*) FROM covers WHERE status='submitted' AND custodian=?) AS pending
-      FROM expenses e LEFT JOIN covers c ON c.id=e.cover_id WHERE e.custodian=?`, target, target, target),
+      FROM expenses e LEFT JOIN covers c ON c.id=e.cover_id WHERE e.custodian=?`, target, target, target, target),
   ]);
   const [config, categories, members, detail, expenses, charges, covers, summary] = results.map(r => r.results);
   const requests = user.role === 'owner' ? await rows(stmt(db, `SELECT c.email,c.name,c.role FROM app_credentials c
@@ -61,11 +63,15 @@ async function state(db, user, address) {
     rows(stmt(db, `SELECT c.id,c.code,c.name FROM fund_centers f JOIN cost_centers c ON c.id=f.center
       WHERE f.custodian=? AND c.active=1 ORDER BY c.name`, target)),
   ]);
+  const followUp = finance(user) ? await stmt(db, `SELECT
+    (SELECT COUNT(*) FROM covers c, json_each(c.decisions) WHERE c.flagged_total>0) AS flagged,
+    (SELECT COALESCE(SUM(amount),0) FROM personal_withdrawals WHERE returned_at IS NULL) AS personal`).first() : null;
+  const { receivable_code, ...activeConfig } = config[0];
   return {
-    requests, reviewQueue, centers, assigned,
+    requests, reviewQueue, centers, assigned, followUp,
     centerRequired: Boolean(await stmt(db, 'SELECT id FROM cost_centers WHERE active=1 LIMIT 1').first()),
     user: { email: user.email, name: user.name, role: user.role }, target, today: dateText(new Date()),
-    config: finance(user) ? config[0] : {
+    config: finance(user) ? activeConfig : {
       company: config[0].company, ceiling: config[0].ceiling,
       receipt_only_limit: config[0].receipt_only_limit, auto_cover_balance: config[0].auto_cover_balance,
     },
@@ -79,7 +85,7 @@ async function state(db, user, address) {
 function expenseView(row) {
   return {
     ...row, invoices: undefined, payment_file: row.payment_file ? parse(row.payment_file) : null, invoice_files: parse(row.invoice_files),
-    status: row.debt_reason ? 'debt' : row.cover_status || row.state,
+    status: row.debt_reason ? (row.cover_flagged_total ? 'flagged' : 'debt') : row.cover_status || row.state,
   };
 }
 
@@ -88,14 +94,14 @@ async function history(db, user, query) {
   const before = integer(query.get('before'), 'صفحه', 1, Number.MAX_SAFE_INTEGER);
   switch (query.get('kind')) {
     case 'expenses': return (await rows(stmt(db, `SELECT e.*,k.name AS category_name,c.status AS cover_status,
-      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,
+      json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,c.flagged_total AS cover_flagged_total,
       (SELECT json_object('key',key,'name',name,'type',type) FROM attachments WHERE key=e.payment) AS payment_file,
       (SELECT json_group_array(json_object('key',a.key,'name',a.name,'type',a.type))
         FROM json_each(e.invoices) j JOIN attachments a ON a.key=j.value) AS invoice_files
       FROM expenses e JOIN categories k ON k.id=e.category LEFT JOIN covers c ON c.id=e.cover_id
       WHERE e.custodian=? AND e.seq<? ORDER BY e.seq DESC LIMIT 201`, target, before))).map(expenseView);
     case 'charges': return rows(stmt(db, 'SELECT seq,id,amount,date,method,reference,description,created FROM charges WHERE custodian=? AND seq<? ORDER BY seq DESC LIMIT 201', target, before));
-    case 'covers': return rows(stmt(db, `SELECT seq,id,number,balance_at_close,status,total,debt_total,created,reviewed,reason,voucher_no,
+    case 'covers': return rows(stmt(db, `SELECT seq,id,number,balance_at_close,status,total,debt_total,flagged_total,created,reviewed,reason,voucher_no,
       json_array_length(snapshot,'$.items') AS item_count FROM covers WHERE custodian=? AND seq<? ORDER BY seq DESC LIMIT 201`, target, before));
     default: missing();
   }
@@ -105,20 +111,17 @@ async function configure(db, user, input) {
   requireFinance(user);
   const company = clean(input.company, 'نام مجموعه', 100, false);
   const limit = integer(input.ceiling, 'سقف ثبت', 0);
-  const saved = await stmt(db, 'SELECT receipt_only_limit,auto_cover_balance,petty_code,receivable_code FROM settings WHERE id=1').first();
+  const saved = await stmt(db, 'SELECT receipt_only_limit,auto_cover_balance,petty_code FROM settings WHERE id=1').first();
   const receiptOnly = integer(input.receipt_only_limit ?? saved.receipt_only_limit, 'سقف ثبت فقط با فیش', 0);
   const lowBalance = integer(input.auto_cover_balance ?? saved.auto_cover_balance, 'مانده بستن خودکار روکش', 0);
   if (limit && receiptOnly >= limit) throw new ClientError('سقف ثبت فقط با فیش باید کمتر از سقف ثبت هر هزینه باشد.');
   const pettyCode = code(input.petty_code, 'کد معین تنخواه');
-  const receivable = code(input.receivable_code ?? saved.receivable_code, 'کد معین مطالبات از تنخواه‌دار');
-  if (receivable && receivable === pettyCode) throw new ClientError('کد مطالبات و کد تنخواه باید متفاوت باشند.');
   await assertSepidarCodes(db, [
     { level: 'subsidiary', code: pettyCode === saved.petty_code ? '' : pettyCode, label: 'معین تنخواه' },
-    { level: 'subsidiary', code: receivable === saved.receivable_code ? '' : receivable, label: 'معین مطالبات تنخواه‌دار' },
   ]);
   const next = integer(input.next_no, 'شماره بعدی سند', 1, 2147483647);
-  await stmt(db, 'UPDATE settings SET company=?,ceiling=?,receipt_only_limit=?,auto_cover_balance=?,petty_code=?,receivable_code=?,next_no=? WHERE id=1',
-    company, limit, receiptOnly, lowBalance, pettyCode, receivable, next).run();
+  await stmt(db, 'UPDATE settings SET company=?,ceiling=?,receipt_only_limit=?,auto_cover_balance=?,petty_code=?,next_no=? WHERE id=1',
+    company, limit, receiptOnly, lowBalance, pettyCode, next).run();
 }
 
 async function category(db, user, input) {
@@ -404,21 +407,28 @@ async function review(db, user, input) {
     return;
   }
   if (input.action !== 'approved') throw new ClientError('عملیات بررسی را انتخاب کنید.');
-  const voucherNo = integer(input.number, 'شماره سند سپیدار', 1, 2147483647);
-  const voucherDate = date(input.date);
   const items = cover.snapshot.items;
   const decisions = reviewDecisions(input, items);
-  if (items.some(item => item.date > voucherDate)) throw new ClientError('تاریخ سند باید برابر یا بعد از آخرین هزینه باشد.');
+  const accepted = items.filter(item => !decisions[item.seq]);
+  const acceptedTotal = accepted.reduce((sum, item) => sum + item.amount, 0);
+  const flaggedTotal = cover.total - acceptedTotal;
+  const finalized = JSON.stringify(decisions);
+  if (!accepted.length) {
+    const result = await stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,flagged_total=?,decisions=?
+      WHERE id=? AND status='submitted'`, user.email, reviewed, flaggedTotal, finalized, cover.id).run();
+    if (!result.meta.changes) throw new ClientError('این روکش هم‌زمان بررسی شده است. صفحه را تازه کنید.', 409);
+    return;
+  }
+  const voucherNo = integer(input.number, 'شماره سند سپیدار', 1, 2147483647);
+  const voucherDate = date(input.date);
+  if (accepted.some(item => item.date > voucherDate)) throw new ClientError('تاریخ سند باید برابر یا بعد از آخرین هزینه پذیرفته‌شده باشد.');
   const [configResult, custodianResult, mappingsResult] = await db.batch([
-    stmt(db, 'SELECT petty_code,receivable_code FROM settings WHERE id=1'),
+    stmt(db, 'SELECT petty_code FROM settings WHERE id=1'),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', cover.custodian),
     stmt(db, 'SELECT id,code,detail FROM categories WHERE id IN (SELECT value FROM json_each(?))',
-      JSON.stringify([...new Set(items.map(item => item.category))])),
+      JSON.stringify([...new Set(accepted.map(item => item.category))])),
   ]);
   const pettyCode = configResult.results[0]?.petty_code;
-  const receivable = configResult.results[0]?.receivable_code;
-  const hasDebt = Object.keys(decisions).length > 0;
-  if (hasDebt && !receivable) throw new ClientError('کد معین مطالبات از تنخواه‌دار را در تنظیمات وارد کنید.');
   const pettyDetail = custodianResult.results[0]?.code;
   if (!pettyCode) throw new ClientError('کد معین تنخواه را در تنظیمات وارد کنید.');
   if (!pettyDetail) throw new ClientError('کد تفصیلی صاحب این تنخواه را در تنظیمات وارد کنید.');
@@ -427,16 +437,8 @@ async function review(db, user, input) {
     { level: 'subsidiary', code: pettyCode, label: 'معین تنخواه' },
     { level: 'detail', code: pettyDetail, label: 'تفصیلی صاحب تنخواه' },
   ];
-  if (hasDebt) usedCodes.push({ level: 'subsidiary', code: receivable, label: 'معین مطالبات تنخواه‌دار' });
-  let debtTotal = 0;
-  const lines = items.map(item => {
+  const lines = accepted.map(item => {
     const center = item.center_code ? ' | مرکز هزینه ' + item.center_code : '';
-    const reason = decisions[item.seq];
-    if (reason) {
-      debtTotal += item.amount;
-      return { code: receivable, detail: pettyDetail, debit: item.amount * 10, credit: 0,
-        description: 'مطالبه از تنخواه‌دار بابت ' + item.description + center, reference: item.reference };
-    }
     const entry = mappings.get(item.category);
     if (!entry?.code) throw new ClientError('کد معین برای «' + item.category_name + '» در تنظیمات تعریف نشده است.');
     usedCodes.push({ level: 'subsidiary', code: entry.code, label: 'معین دستهٔ ' + item.category_name },
@@ -444,12 +446,12 @@ async function review(db, user, input) {
     return { code: entry.code, detail: entry.detail, debit: item.amount * 10, credit: 0,
       description: item.description + center, reference: item.reference };
   });
-  lines.push({ code: pettyCode, detail: pettyDetail, debit: 0, credit: cover.total * 10,
+  lines.push({ code: pettyCode, detail: pettyDetail, debit: 0, credit: acceptedTotal * 10,
     description: 'هزینه‌های روکش تنخواه ' + (cover.number ?? cover.seq), reference: '' });
   await assertSepidarCodes(db, usedCodes);
   const result = await db.batch([
-    stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,voucher_no=?,voucher_date=?,voucher=?,debt_total=?,decisions=?
-      WHERE id=? AND status='submitted'`, user.email, reviewed, voucherNo, voucherDate, JSON.stringify(lines), debtTotal, JSON.stringify(decisions), cover.id),
+    stmt(db, `UPDATE covers SET status='approved',reviewer=?,reviewed=?,voucher_no=?,voucher_date=?,voucher=?,flagged_total=?,decisions=?
+      WHERE id=? AND status='submitted'`, user.email, reviewed, voucherNo, voucherDate, JSON.stringify(lines), flaggedTotal, finalized, cover.id),
     stmt(db, `UPDATE settings SET next_no=MAX(next_no,?) WHERE id=1
       AND EXISTS(SELECT 1 FROM covers WHERE id=? AND status='approved' AND voucher_no=?)`, voucherNo + 1, cover.id, voucherNo),
   ]);
@@ -484,6 +486,10 @@ async function api(request, env, url) {
       const versions = await rows(stmt(db, `SELECT rev,saved_at,actor,snapshot FROM expense_revisions WHERE expense=? ORDER BY rev DESC LIMIT 100`, expenseId));
       return json(versions.map(v => ({ ...v, snapshot: parse(v.snapshot) })));
     }
+    if (path === '/api/exceptions') {
+      const target = finance(user) && url.searchParams.has('all') ? null : await fund(db, user, url.searchParams.get('fund'));
+      return json(await exceptions(db, target));
+    }
     if (path === '/api/history') return json(await history(db, user, url.searchParams));
     if (path.startsWith('/api/file/')) {
       const metadata = await stmt(db, 'SELECT * FROM attachments WHERE key=?', uuid(path.split('/')[3])).first();
@@ -498,6 +504,7 @@ async function api(request, env, url) {
     if (match[2] === 'xls') {
       requireFinance(user);
       if (cover.status !== 'approved') throw new ClientError('خروجی سپیدار پس از تأیید حسابدار آماده می‌شود.', 409);
+      if (!cover.voucher) throw new ClientError('این روکش ردیف پذیرفته‌شده برای سند سپیدار ندارد.', 409);
       return voucherFile(cover);
     }
     delete cover.voucher;
@@ -515,6 +522,21 @@ async function api(request, env, url) {
     if (body.length > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
     return json(await saveCatalog(db, parse(body)));
   }
+  if (path === '/api/withdrawal') {
+    if (user.role === 'accountant') deny();
+    if (Number(request.headers.get('content-length')) > LIMIT + 65536) throw new ClientError('حجم فیش بیش از حد مجاز است.', 413);
+    const form = await request.formData();
+    const input = {
+      id: uuid(form.get('id')),
+      amount: integer(form.get('amount'), 'مبلغ برداشت'),
+      day: date(form.get('date')),
+      reference: clean(digits(form.get('reference')), 'شماره پیگیری برداشت', 100),
+      description: clean(form.get('description'), 'شرح برداشت', 220),
+    };
+    const payment = await describeFile(form.get('payment'), 'فیش برداشت');
+    await saveWithdrawal(db, env.BUCKET, user.email, input, payment);
+    return json({ ok: true });
+  }
   if (Number(request.headers.get('content-length')) > 65536) throw new ClientError('حجم درخواست بیش از حد مجاز است.', 413);
   const input = await request.json();
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ClientError('محتوای درخواست معتبر نیست.');
@@ -522,6 +544,7 @@ async function api(request, env, url) {
     case '/api/centers': requireFinance(user); await costCenters(db, input); break;
     case '/api/centers/assign': requireFinance(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
     case '/api/catalog/account': requireFinance(user); await manageCatalog(db, input); break;
+    case '/api/withdrawal/return': requireFinance(user); await confirmReturn(db, await fund(db, user, input.fund), user, input); break;
     case '/api/settings': await configure(db, user, input); break;
     case '/api/category': await category(db, user, input); break;
     case '/api/member': await member(db, user, input); break;
@@ -549,6 +572,9 @@ function html(body) {
 function fail(error) {
   if (error instanceof ClientError) return json({ error: error.message }, error.status);
   const message = String(error.cause ?? '') + ' ' + String(error.message ?? '');
+  if (message.includes('withdrawal_reference_in_use') || message.includes('personal_withdrawals.custodian')) {
+    return json({ error: 'این شماره پیگیری یک بار برای همین تنخواه ثبت شده است.' }, 409);
+  }
   if (message.includes('fund_balance')) return json({ error: 'مبلغ هزینه از مانده قابل مصرف بیشتر است.' }, 409);
   if (message.includes('charges.custodian') || message.includes('expenses.custodian') || message.includes('expense_unique_ref')) {
     return json({ error: 'این شماره پیگیری برای همین تنخواه و روش پرداخت قبلاً ثبت شده است.' }, 409);

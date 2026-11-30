@@ -39,7 +39,7 @@ export async function assignCenters(db, target, selected) {
 }
 
 export function reviewDecisions(input, items) {
-  const selected = input.debts ?? {};
+  const selected = input.flags ?? input.debts ?? {};
   if (!selected || typeof selected !== 'object' || Array.isArray(selected)) throw new ClientError('ردیف‌های مغایر معتبر نیستند.');
   const applicable = new Set(items.map(item => String(item.seq)));
   return Object.fromEntries(Object.entries(selected).map(([seq, reason]) => {

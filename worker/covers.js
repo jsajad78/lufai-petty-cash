@@ -14,7 +14,8 @@ export function coverWrites(db, { id, target, actor, created, selected = null, e
           (SELECT name FROM members WHERE email=r.fund) AS custodian,
           COALESCE((SELECT MAX(COALESCE(number,seq)) FROM covers WHERE custodian=r.fund),0) AS last_number,
           COALESCE((SELECT SUM(amount) FROM charges WHERE custodian=r.fund),0)
-            - COALESCE((SELECT SUM(amount) FROM expenses WHERE custodian=r.fund AND state<>'void'),0) AS balance
+            - COALESCE((SELECT SUM(amount) FROM expenses WHERE custodian=r.fund AND state<>'void'),0)
+            - COALESCE((SELECT SUM(amount) FROM personal_withdrawals WHERE custodian=r.fund AND returned_at IS NULL),0) AS balance
         FROM request r
       ), ready AS (
         SELECT e.*, (ROW_NUMBER() OVER (ORDER BY e.seq)-1)/25 AS part
