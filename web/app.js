@@ -258,8 +258,6 @@ function settings() {
     field('کد معین مطالبات از تنخواه‌دار', taggedCode('receivable_code', config.receivable_code, 'subsidiary'),
       'بدهی تأییدشده با تفصیلی همان تنخواه‌دار در این حساب ثبت می‌شود.') +
     field('شماره بعدی سند سپیدار', num('next_no', config.next_no)) + '</div>' + submitRow('ذخیره تنظیمات') + '</form></div>');
-  const detail = section('کد تفصیلی تنخواه‌دار', '<div class="panel-body"><form data-form="detail">' +
-    field('کد تفصیلی برای تنخواه انتخاب‌شده', taggedCode('code', state.detail, 'detail')) + submitRow('ذخیره کد تفصیلی') + '</form></div>');
   const cats = '<div class="wide">' + section('دسته‌های هزینه و کد سپیدار', table(['دسته', 'معین', 'تفصیلی', 'وضعیت', ''],
     state.categories.map(c => '<tr><td>' + escape(c.name) + '</td><td><bdi>' + escape(c.code || '—') + '</bdi></td><td><bdi>' +
       escape(c.detail || '—') + '</bdi></td><td>' + (c.active ? 'فعال' : 'غیرفعال') + '</td><td>' +
@@ -275,7 +273,28 @@ function settings() {
       escape(roles[r.role]) + '</td><td>' + btn('بررسی و تأیید', 'enrol', 'secondary compact', '', 'data-id="' +
         escape(r.email) + '"') + '</td></tr>').join(''))) + '</div>' : '';
   return heading('تنظیمات حسابداری', 'سقف ثبت، همکاران و نگاشت حساب‌ها') +
-    '<div class="settings-grid">' + general + detail + centersPanel() + catalogPanel() + cats + requests + people + '<div data-account-options>' + accountOptions() + '</div></div>';
+    '<div class="settings-grid">' + general + fundDetailsPanel() + centersPanel() + catalogPanel() + cats + requests + people + '<div data-account-options>' + accountOptions() + '</div></div>';
+}
+
+function fundDetailsPanel() {
+  const funds = state.members.filter(member => member.role === 'custodian' || member.role === 'owner');
+  const entries = funds.map(member => '<tr><td><strong>' + escape(member.name) + '</strong><small class="sub fund-address"><bdi>' +
+    escape(member.email) + '</bdi></small></td><td><bdi>' + escape(member.detail || 'تعیین نشده') + '</bdi></td><td>' +
+    btn(member.detail ? 'ویرایش' : 'تعیین کد', 'fund-detail', 'secondary compact', '', 'data-id="' + escape(member.email) +
+      '" aria-label="' + escape((member.detail ? 'ویرایش کد ' : 'تعیین کد ') + member.name) + '"') + '</td></tr>').join('');
+  return section('کد تفصیلی تنخواه‌داران', entries ?
+    table(['تنخواه‌دار', 'کد تفصیلی سپیدار', ''], entries) :
+    '<p class="inline-note">هنوز تنخواه‌داری تعریف نشده است.</p>',
+    '', 'کد سپیدار هر نفر را در ردیف خودش ذخیره کنید.');
+}
+
+function fundDetailForm(address) {
+  const member = state.members.find(person => person.email === address && person.role !== 'accountant');
+  if (!member) return;
+  showDialog('کد تفصیلی ' + escape(member.name),
+    '<form data-form="detail" data-fund="' + escape(member.email) + '"><p class="sub"><bdi>' + escape(member.email) +
+    '</bdi></p>' + field('کد تفصیلی سپیدار', taggedCode('code', member.detail, 'detail'),
+      'کد همین شخص در سپیدار را وارد کنید.') + submitRow('ذخیره کد تفصیلی') + '</form>');
 }
 
 function catalogPanel() {
@@ -619,6 +638,7 @@ document.addEventListener('click', async event => {
       case 'approve': await reviewForm(id, 'approved'); break;
       case 'return': await reviewForm(id, 'returned'); break;
       case 'category': categoryForm(id); break;
+      case 'fund-detail': fundDetailForm(id); break;
       case 'member': memberForm(); break;
       case 'more': await more(kind, control); break;
       case 'void':
@@ -651,7 +671,7 @@ document.addEventListener('submit', async event => {
   button.disabled = true;
   form.dataset.submitting = 'true';
   const data = new FormData(form);
-  const body = { ...Object.fromEntries(data), fund: state.target };
+  const body = { ...Object.fromEntries(data), fund: form.dataset.fund ?? state.target };
   const messages = {
     expense: 'هزینه و مدارک ثبت شد.', charge: 'شارژ ثبت شد و مانده افزایش یافت.', cover: 'روکش و ضمائم به حسابدار تحویل شد.',
     review: form.dataset.decision === 'approved' ? 'روکش تأیید شد. سند سپیدار آماده دانلود است.' : 'روکش برای اصلاح برگشت خورد.',

@@ -241,3 +241,4 @@ label.auth-field input{height:43px;border-color:#dfd2df;background:#fdfbfc}
 .review-decisions .cover-line{display:grid;gap:8px}
 .review-decisions .field:has(:disabled){display:none}
 @media(max-width:400px){.catalog-controls{grid-template-columns:1fr}}
+.fund-address{display:block;overflow-wrap:anywhere}

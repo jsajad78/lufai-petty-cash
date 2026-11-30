@@ -25,7 +25,10 @@ async function state(db, user, address) {
   const results = await db.batch([
     stmt(db, 'SELECT * FROM settings WHERE id=1'),
     stmt(db, 'SELECT id,name,code,detail,active FROM categories ORDER BY rowid'),
-    stmt(db, 'SELECT email,name,role FROM members WHERE (role IN (\'owner\',\'custodian\') OR ?=1) AND (?=1 OR email=?) ORDER BY name', Number(user.role === 'owner'), Number(finance(user)), user.email),
+    stmt(db, `SELECT m.email,m.name,m.role,CASE WHEN ?=1 THEN d.code END AS detail
+      FROM members m LEFT JOIN fund_details d ON d.custodian=m.email
+      WHERE (m.role IN ('owner','custodian') OR ?=1) AND (?=1 OR m.email=?) ORDER BY m.name,m.email`,
+      Number(finance(user)), Number(user.role === 'owner'), Number(finance(user)), user.email),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target),
     stmt(db, `SELECT e.*, k.name AS category_name, c.status AS cover_status,
       json_extract(c.decisions,'$."'||e.seq||'"') AS debt_reason,
@@ -66,7 +69,8 @@ async function state(db, user, address) {
       receipt_only_limit: config[0].receipt_only_limit, auto_cover_balance: config[0].auto_cover_balance,
     },
     categories: finance(user) ? categories : categories.filter(c => c.active).map(({ id, name, active }) => ({ id, name, active })),
-    members, detail: finance(user) ? detail[0]?.code ?? '' : '',
+    members: finance(user) ? members : members.map(({ email, name, role }) => ({ email, name, role })),
+    detail: finance(user) ? detail[0]?.code ?? '' : '',
     expenses: expenses.map(expenseView), charges, covers, summary: summary[0],
   };
 }
