@@ -49,6 +49,11 @@ async function hashPassword(pepper, password, salt) {
   return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, derived)));
 }
 
+export async function credential(password, pepper) {
+  const salt = random(16);
+  return { salt, hash: await hashPassword(pepper, password, salt) };
+}
+
 export async function provisionFixedUsers(env) {
   if (!env.DB || !env.AUTH_PEPPER) return;
   const db = env.DB;
@@ -58,7 +63,15 @@ export async function provisionFixedUsers(env) {
     WHERE email IN (SELECT value FROM json_each(?))`, addresses));
   const known = new Set(saved.map(row => row.email));
   const missing = accounts.filter(account => !known.has(account.address));
-  if (!missing.length) return;
+  // Usernames live on the credential row so every account signs in by username.
+  const usernameWrites = accounts.map(account => stmt(db, `UPDATE app_credentials SET username=?
+    WHERE email=? AND (username IS NULL OR username=?)
+      AND NOT EXISTS(SELECT 1 FROM app_credentials x WHERE x.username=? AND x.email<>?)`,
+  account.username, account.address, account.username, account.username, account.address));
+  if (!missing.length) {
+    if (usernameWrites.length) await db.batch(usernameWrites);
+    return;
+  }
   // The fixed manager replaces any earlier owner account without deleting its history.
   const writes = [stmt(db, `UPDATE members SET role='accountant'
     WHERE role='owner' AND email NOT IN (SELECT value FROM json_each(?))`, addresses)];
@@ -70,15 +83,15 @@ export async function provisionFixedUsers(env) {
         account.address, account.name, account.actor, account.role),
       stmt(db, 'UPDATE members SET name=?,actor_id=?,role=?,active=1 WHERE email=?',
         account.name, account.actor, account.role, account.address),
-      stmt(db, `INSERT INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
-        SELECT email,actor_id,name,?,?,?,? FROM members WHERE email=? AND actor_id=?
+      stmt(db, `INSERT INTO app_credentials(email,actor_id,name,role,salt,password_hash,created,username)
+        SELECT email,actor_id,name,?,?,?,?,? FROM members WHERE email=? AND actor_id=?
         ON CONFLICT(email) DO UPDATE SET actor_id=excluded.actor_id,name=excluded.name,role=excluded.role,
-          salt=excluded.salt,password_hash=excluded.password_hash`,
-        account.role === 'owner' ? 'accountant' : account.role, salt, hash, now(), account.address, account.actor),
+          salt=excluded.salt,password_hash=excluded.password_hash,username=excluded.username`,
+        account.role === 'owner' ? 'accountant' : account.role, salt, hash, now(), account.username, account.address, account.actor),
       stmt(db, 'DELETE FROM app_sessions WHERE email=?', account.address),
     );
   }
-  await db.batch(writes);
+  await db.batch([...usernameWrites, ...writes]);
 }
 
 export function platform(request) {
@@ -123,7 +136,7 @@ export async function signedInMember(request, env) {
   if (!token) throw new ClientError('وارد حساب تنخواه لوفای شوید.', 401);
   const user = await stmt(db, `SELECT m.* FROM app_sessions s
     JOIN app_credentials c ON c.email=s.email JOIN members m ON m.email=c.email
-    WHERE s.token_hash=? AND s.expires>? AND m.actor_id=c.actor_id AND m.active=1 AND ${principal}
+    WHERE s.token_hash=? AND s.expires>? AND m.actor_id=c.actor_id AND m.active=1 AND (c.username IS NOT NULL OR ${principal})
       AND (m.role=c.role OR (m.role='owner' AND c.role='accountant'))`,
   await digest(token), time(), identityArgs(person, availablePilots())).first();
   if (!user) throw new ClientError('نشست شما پایان یافته است. دوباره وارد شوید.', 401);
@@ -208,8 +221,9 @@ async function login(request, env, data, person, permitted) {
     RETURNING attempts`, limitKey, clock + attemptsWindow, clock, clock, clock, attemptsLimit).first();
   if (!limit) throw new ClientError('تعداد تلاش‌ها زیاد بود. ده دقیقه دیگر امتحان کنید.', 429);
 
-  const address = pilot?.address ?? (identifier === person?.address ? person.address : '');
-  const actor = pilot?.actor ?? person?.actor ?? '';
+  const stored = pilot ? null : await stmt(db, 'SELECT email,actor_id FROM app_credentials WHERE username=?', identifier).first();
+  const address = pilot?.address ?? stored?.email ?? (identifier === person?.address ? person.address : '');
+  const actor = pilot?.actor ?? stored?.actor_id ?? person?.actor ?? '';
   const account = await stmt(db, 'SELECT * FROM app_credentials WHERE email=? AND actor_id=?', address, actor).first();
   const attempt = await hashPassword(env.AUTH_PEPPER, password, account?.salt ?? '00000000000000000000000000000000');
   if (!account || !equal(attempt, account.password_hash)) throw new ClientError('مشخصات ورود درست نیست.', 400);
@@ -218,6 +232,7 @@ async function login(request, env, data, person, permitted) {
   const membership = await stmt(db, 'SELECT active FROM members WHERE email=?', address).first();
   if (membership?.active === 0) throw new ClientError('دسترسی این حساب غیرفعال است.', 403);
   if (pilot) return openSession(request, db, pilot, account.role);
+  if (stored) return openSession(request, db, { address: stored.email, actor: stored.actor_id }, account.role);
   return authorizeMember(request, env, person, account.name, account.role);
 }
 

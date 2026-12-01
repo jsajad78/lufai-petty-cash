@@ -1,4 +1,4 @@
-const cacheName = 'zaryaal-petty-v1';
+const cacheName = 'zaryaal-petty-v5';
 const shell = [
   '/', '/style.css', '/app.js', '/auth.js', '/catalog.js', '/evidence.js', '/tour.js', '/print.js',
   '/brand/official.webp', '/brand/vazirmatn.woff2', '/favicon.ico', '/pwa-192.png', '/pwa-512.png',

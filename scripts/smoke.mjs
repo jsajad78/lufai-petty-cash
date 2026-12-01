@@ -110,6 +110,8 @@ try {
   let custodianState = await json(await custodian('GET', '/api/state'));
   check(custodianState.status === 200 && custodianState.body.target === custodianEmail, 'تنخواه‌دار روی تنخواه خودش قرار می‌گیرد');
   check(custodianState.body.members.length === 1 && custodianState.body.config.ceiling === 5000000, 'تنخواه‌دار فقط خودش را می‌بیند و سقف را می‌خواند');
+  check(custodianState.body.funds.length === 1 && custodianState.body.funds[0].email === custodianEmail &&
+    custodianState.body.funds[0].balance === 0, 'تنخواه‌دار در نمای کلی فقط تنخواه خودش را می‌بیند');
   check(custodianState.body.categories.every(entry => entry.active) &&
     custodianState.body.categories.some(entry => entry.name === 'ملزومات'), 'دسته‌های فعال برای تنخواه‌دار خوانده می‌شوند');
 
@@ -122,6 +124,11 @@ try {
 
   state = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent(custodianEmail)));
   check(state.body.target === custodianEmail && state.body.summary.charged === 1000000, 'حسابدار مانده تنخواه‌دار را می‌بیند');
+  const fundCard = state.body.funds.find(fund => fund.email === custodianEmail);
+  check(Array.isArray(state.body.funds) && fundCard && fundCard.detail === '1010001' && fundCard.charged === 1000000 &&
+    fundCard.balance === fundCard.charged - fundCard.spent - fundCard.personal,
+    'نمای کلی همه تنخواه‌داران با مانده و کد تفصیلی محاسبه می‌شود');
+  check(!state.body.funds.some(fund => fund.email === ownerEmail), 'مدیر در نمای تنخواه‌داران شمرده نمی‌شود');
 
   const office = await json(await owner('POST', '/api/centers', { entries: [
     { code: '0101', name: 'دفتر آزمایشی' }, { code: '0202', name: 'فروشگاه آزمایشی' },
@@ -245,6 +252,8 @@ try {
   check(['اقلام سند حسابداري ارز', 'اقلام سند حسابداري مبلغ ارز', 'اقلام سند حسابداري نرخ ارز']
     .every(name => xlsBytes.includes(headerBytes(name))),
     'خروجی XLS سه ستون ارزی الگوی سپیدار را هم دارد');
+  check(xlsBytes.subarray(0, 8).equals(Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])) &&
+    xlsBytes.subarray(0, 2).toString() !== 'PK', 'خروجی سپیدار اکسل قدیمی XLS است نه XLSX');
 
   const bundle = await accountant('GET', '/api/cover/' + firstCover.body.id + '/bundle');
   const zipBytes = Buffer.from(await bundle.arrayBuffer());
@@ -317,16 +326,19 @@ try {
   check(automaticCover.body.status === 'submitted' && automaticCover.body.posting.lines[0].debit === 25000,
     'روکش خودکار هم بلافاصله سند پیشنهادی دارد');
 
-  env.ZARYAAL_LEDGER_PETTY_DETAILS = JSON.stringify(['001002', '1010001', 'not-in-chart']);
   const settingsRoster = await json(await owner('GET', '/api/state'));
-  check(settingsRoster.body.ledgerCustodians.length === 2 &&
-    settingsRoster.body.ledgerCustodians.some(item => item.code === '001002'),
-    'فهرست تنخواه‌داران دفاتر از تفصیلی‌های فعال سپیدار خوانده می‌شود');
+  check(settingsRoster.body.ledgerCustodians.length === 9 &&
+    settingsRoster.body.ledgerCustodians.some(item => item.code === '10212' && item.name.includes('یوسفی')),
+    'تفصیلی تنخواه‌داران دفاتر ۱۴۰۵ در دسترس است');
   const custodianRoster = await json(await custodian('GET', '/api/state'));
   check(custodianRoster.body.ledgerCustodians === undefined, 'فهرست تنخواه‌داران دفاتر در پنل مدیر در دسترس است');
-  const linked = await json(await owner('POST', '/api/detail', { fund: custodianEmail, code: '001002', ledger: true }));
-  const duplicateLink = await json(await owner('POST', '/api/detail', { fund: ownerEmail, code: '001002', ledger: true }));
-  check(linked.status === 200 && duplicateLink.status === 409, 'تفصیلی دفاتر به تنخواه وصل می‌شود و اتصال تکراری رد می‌شود');
+  const ledgerCatalog = await json(await owner('GET', '/api/catalog'));
+  const ledgerDetailRows = ledgerCatalog.body.filter(row => row.level === 'detail');
+  check(ledgerDetailRows.some(row => row.code === '10046' && row.name.includes('قیومی')) &&
+    ledgerDetailRows.some(row => row.code === '1001') && !ledgerDetailRows.some(row => row.code === '10005'),
+  'فقط تفصیلی تنخواه‌داران و مراکز هزینه خودکار در کدینگ آمده‌اند');
+  const duplicateDetail = await json(await owner('POST', '/api/detail', { fund: ownerEmail, code: '1010001' }));
+  check(duplicateDetail.status === 409, 'یک تفصیلی به دو تنخواه وصل نمی‌شود');
 
   for (const route of ['/api/state', '/api/catalog', '/api/admin/records?section=members', '/api/file/' + paymentKey,
     '/api/cover/' + firstCover.body.id + '/xls']) {
@@ -337,12 +349,58 @@ try {
   check(loginContext.body.usernameOnly === true && loginContext.body.isManager === true,
     'مدیر در فرم ورود حالت نام کاربری می‌بیند');
   const accountTest = accountant;
+  const newCustodian = await json(await accountTest('POST', '/api/member', {
+    name: 'مهدی نمونه', username: 'smoketest', password: 'smoke-pass-123', confirm: 'smoke-pass-123',
+    detail: '701001', center: '0101', center_name: 'دفتر آزمایشی',
+  }));
+  check(newCustodian.status === 200, 'حسابدار تنخواه‌دار جدید را با تفصیلی و مرکز هزینه می‌سازد');
+  const autoCustodian = await json(await accountTest('POST', '/api/member', {
+    name: 'قیومی رضا', username: 'ghiyoumi', password: 'smoke-pass-123', confirm: 'smoke-pass-123',
+  }));
+  const autoFund = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent('ghiyoumi@zaryaal.app')));
+  check(autoCustodian.status === 200 && autoFund.body.detail === '10046',
+    'تفصیلی دفاتر بر اساس نام برای تنخواه‌دار تازه خودکار ثبت می‌شود');
+  await owner('POST', '/api/catalog/account', { level: 'detail', operation: 'remove', code: '10047' });
+  check((await json(await accountTest('POST', '/api/member', {
+    name: 'اسمعیل پور ماندانا', username: 'smokeoff', password: 'smoke-pass-123', confirm: 'smoke-pass-123',
+  }))).status === 200, 'تفصیلی حذف‌شده مانع ساختن تنخواه‌دار هم‌نام نمی‌شود');
+  const newcomer = client();
+  const newcomerLogin = await json(await newcomer('POST', '/api/auth/login', {
+    identifier: 'smoketest', password: 'smoke-pass-123',
+  }));
+  check(newcomerLogin.status === 200 && newcomerLogin.body.status === 'signed-in',
+    'تنخواه‌دار جدید با نام کاربری و رمزی که حسابدار ساخت وارد می‌شود');
+  const newcomerState = await json(await newcomer('GET', '/api/state'));
+  check(newcomerState.body.target === 'smoketest@zaryaal.app' && newcomerState.body.funds.length === 1 &&
+    newcomerState.body.funds[0].detail === '701001', 'تنخواه‌دار تازه فقط تنخواه خودش را با تفصیلی می‌بیند');
+  check((await newcomer('GET', '/api/state?fund=' + encodeURIComponent(custodianEmail))).status === 403,
+    'تنخواه‌دار تازه به تنخواه دیگران دسترسی ندارد');
   check((await accountTest('POST', '/api/member', {
-    email: 'blocked@smoke.invalid', name: 'نمونه', role: 'custodian',
-  })).status === 403, 'حسابدار نمی‌تواند برای کاربران دسترسی بسازد');
-  for (const route of ['settings', 'catalog', 'catalog/account', 'category', 'centers', 'detail', 'expense', 'cover', 'withdrawal']) {
+    name: 'همکار دوم', username: 'acct2', password: 'smoke-pass-123', confirm: 'smoke-pass-123', role: 'accountant',
+  })).status === 403, 'حسابدار نمی‌تواند حسابدار جدید بسازد');
+  check((await json(await accountTest('POST', '/api/catalog/account', {
+    level: 'detail', operation: 'add', code: '10324', name: 'آزمون تفصیلی',
+  }))).status === 200, 'حسابدار کد تفصیلی اضافه می‌کند');
+  check((await json(await accountTest('POST', '/api/catalog/account', {
+    level: 'detail', operation: 'remove', code: '10324',
+  }))).status === 200 && (await json(await accountTest('POST', '/api/catalog/account', {
+    level: 'detail', operation: 'add', code: '10324', name: 'آزمون تفصیلی',
+  }))).status === 200, 'کد تفصیلی حذف‌شده با همان کد دوباره اضافه می‌شود');
+  check((await accountTest('POST', '/api/catalog/account', {
+    level: 'subsidiary', operation: 'add', code: '9800', name: 'آزمون معین',
+  })).status === 200, 'حسابدار در تنظیمات خودش کد معین تعریف می‌کند');
+  check((await accountTest('POST', '/api/catalog/account', {
+    level: 'general', operation: 'add', code: '98', name: 'آزمون کل',
+  })).status === 403, 'حسابدار حساب کل نمی‌سازد');
+  check((await json(await accountTest('POST', '/api/detail', {
+    fund: 'smoketest@zaryaal.app', code: '10324',
+  }))).status === 200, 'حسابدار تفصیلی تنخواه‌دار را تغییر می‌دهد');
+  check((await accountTest('POST', '/api/catalog/account', {
+    level: 'detail', operation: 'remove', code: '10324',
+  })).status === 409, 'تفصیلی متصل به تنخواه قابل حذف نیست');
+  for (const route of ['settings', 'catalog', 'category', 'centers', 'expense', 'cover', 'withdrawal']) {
     check((await accountTest('POST', '/api/' + route, {})).status === 403,
-      'حسابدار اجازه عملیات مدیریتی یا ثبت تنخواه‌دار را ندارد: ' + route);
+      'حسابدار اجازه عملیات مدیریتی یا ثبت تنخواه را ندارد: ' + route);
   }
   const accountantCatalog = await json(await accountTest('GET', '/api/catalog'));
   check(accountantCatalog.status === 200 && Array.isArray(accountantCatalog.body),

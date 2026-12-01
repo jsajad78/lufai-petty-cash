@@ -1,12 +1,13 @@
 import assets from './assets.js';
 import { adminChange, adminList } from './admin.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
-import { authRoute, provisionFixedUsers, signedInMember, usernameFor } from './auth.js';
-import { assignCenters, costCenters, reviewCenters, reviewDecisions, allocateCenters } from './company.js';
+import { authRoute, credential, provisionFixedUsers, signedInMember, usernameFor } from './auth.js';
+import { allocateCenters, assignCenters, costCenters, ensureCostCenter, reviewCenters, reviewDecisions } from './company.js';
 import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, manageCatalog, saveCatalog } from './accounts.js';
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
+import { matchActiveLedgerDetail, seedLedger } from './ledger.js';
 import { syncSheets } from './sheets.js';
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
@@ -39,12 +40,13 @@ async function state(env, user, address) {
   const results = await db.batch([
     stmt(db, 'SELECT * FROM settings WHERE id=1'),
     stmt(db, 'SELECT id,name,code,detail,active FROM categories ORDER BY rowid'),
-    stmt(db, `SELECT m.email,m.name,m.role,m.active,CASE WHEN ?=1 THEN d.code END AS detail,
+    stmt(db, `SELECT m.email,m.name,m.role,m.active,c.username AS account_username,CASE WHEN ?=1 THEN d.code END AS detail,
       (m.role='owner' AND (EXISTS(SELECT 1 FROM expenses e WHERE e.custodian=m.email)
         OR EXISTS(SELECT 1 FROM charges c WHERE c.custodian=m.email)
         OR EXISTS(SELECT 1 FROM covers c WHERE c.custodian=m.email)
         OR EXISTS(SELECT 1 FROM personal_withdrawals w WHERE w.custodian=m.email))) AS has_fund_history
       FROM members m LEFT JOIN fund_details d ON d.custodian=m.email
+      LEFT JOIN app_credentials c ON c.email=m.email
       WHERE (m.role IN ('owner','custodian') OR ?=1) AND (?=1 OR m.email=?) ORDER BY m.name,m.email`,
       Number(finance(user)), Number(user.role === 'owner'), Number(finance(user)), user.email),
     stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target),
@@ -82,10 +84,31 @@ async function state(env, user, address) {
   const followUp = finance(user) ? await stmt(db, `SELECT
     (SELECT COUNT(*) FROM covers c, json_each(c.decisions) WHERE c.flagged_total>0) AS flagged,
     (SELECT COALESCE(SUM(amount),0) FROM personal_withdrawals WHERE returned_at IS NULL) AS personal`).first() : null;
+  const fundRoster = await rows(stmt(db, `SELECT m.email,m.name,COALESCE(d.code,'') AS detail,
+    COALESCE((SELECT SUM(amount) FROM charges WHERE custodian=m.email),0) AS charged,
+    COALESCE((SELECT SUM(amount) FROM expenses WHERE custodian=m.email AND state<>'void'),0) AS spent,
+    COALESCE((SELECT SUM(amount) FROM personal_withdrawals WHERE custodian=m.email AND returned_at IS NULL),0) AS personal,
+    (SELECT COUNT(*) FROM covers WHERE custodian=m.email AND status='submitted') AS pending,
+    (SELECT COUNT(*) FROM expenses WHERE custodian=m.email AND state='ready' AND cover_id IS NULL) AS ready,
+    (SELECT COUNT(*) FROM fund_centers f JOIN cost_centers k ON k.id=f.center AND k.active=1 WHERE f.custodian=m.email) AS centers,
+    (SELECT MAX(at) FROM (SELECT created AS at FROM charges WHERE custodian=m.email
+      UNION ALL SELECT created FROM expenses WHERE custodian=m.email
+      UNION ALL SELECT created FROM covers WHERE custodian=m.email)) AS last_at
+    FROM members m LEFT JOIN fund_details d ON d.custodian=m.email
+    WHERE (m.role='custodian' OR (m.role='owner' AND (EXISTS(SELECT 1 FROM expenses e WHERE e.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM charges c WHERE c.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM covers c WHERE c.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM personal_withdrawals w WHERE w.custodian=m.email))))
+      AND (m.active=1 OR EXISTS(SELECT 1 FROM expenses e WHERE e.custodian=m.email))
+      AND (?=1 OR m.email=?)
+    ORDER BY m.name,m.email`, Number(finance(user)), target));
   const { receivable_code, ...activeConfig } = config[0];
   return {
     requests, reviewQueue, centers, assigned, followUp,
-    ledgerCustodians: user.role === 'owner' ? await ledgerCustodians(env) : undefined,
+    funds: fundRoster.map(fund => ({ ...fund, balance: fund.charged - fund.spent - fund.personal })),
+    ledgerCustodians: user.role === 'owner' ? await ledgerRoster(db) : undefined,
+    ledgerDetailCount: finance(user) ? (await stmt(db, `SELECT COUNT(*) AS total FROM account_catalog
+      WHERE level='detail' AND archived=0`).first()).total : undefined,
     accountCount: user.role === 'owner' ? (await stmt(db, 'SELECT COUNT(*) AS total FROM account_catalog WHERE archived=0').first()).total : undefined,
     user: { email: user.email, name: user.name, role: user.role }, target, today: dateText(new Date()),
     config: finance(user) ? activeConfig : {
@@ -93,7 +116,7 @@ async function state(env, user, address) {
       receipt_only_limit: config[0].receipt_only_limit, auto_cover_balance: config[0].auto_cover_balance,
     },
     categories: finance(user) ? categories : categories.filter(c => c.active).map(({ id, name, active }) => ({ id, name, active })),
-    members: finance(user) ? members.map(member => ({ ...member, username: usernameFor(member.email) })) :
+    members: finance(user) ? members.map(member => ({ ...member, username: member.account_username ?? usernameFor(member.email) })) :
       members.map(({ email, name, role }) => ({ email, name, role })),
     detail: finance(user) ? detail[0]?.code ?? '' : '',
     expenses: expenses.map(expenseView), charges, covers, summary: summary[0],
@@ -105,6 +128,13 @@ function expenseView(row) {
     ...row, invoices: undefined, payment_file: row.payment_file ? parse(row.payment_file) : null, invoice_files: parse(row.invoice_files),
     status: row.debt_reason ? (row.cover_flagged_total ? 'flagged' : 'debt') : row.cover_status || row.state,
   };
+}
+
+async function ledgerRoster(db) {
+  const linked = await rows(stmt(db, `SELECT m.name,d.code FROM members m JOIN fund_details d ON d.custodian=m.email
+    WHERE m.role IN ('owner','custodian') AND m.active=1`));
+  const byCode = new Map(linked.map(person => [person.code, person.name]));
+  return ledgerCustodians().map(entry => ({ ...entry, member: byCode.get(entry.code) ?? '' }));
 }
 
 async function history(db, user, query) {
@@ -159,18 +189,57 @@ async function category(db, user, input) {
   id, name, account, detail, active).run();
 }
 
-async function member(db, user, input) {
-  if (user.role !== 'owner') deny();
+async function member(env, user, input) {
+  requireFinance(user);
+  const db = env.DB;
   const name = clean(input.name, 'نام همکار', 80);
-  const address = email(input.email);
   const role = input.role === 'accountant' ? 'accountant' : 'custodian';
-  const found = await stmt(db, 'SELECT * FROM members WHERE email=?', address).first();
-  const requested = await stmt(db, 'SELECT role FROM app_credentials WHERE email=?', address).first();
-  if (requested && requested.role !== role) throw new ClientError('نقش همکار با درخواست ثبت‌نام او یکسان نیست.', 409);
-  if (found?.role === 'owner') throw new ClientError('حساب مالک از این بخش قابل تغییر نیست.');
-  if (found && found.role !== role) throw new ClientError('این ایمیل قبلاً با نقش دیگری ثبت شده است.', 409);
-  await stmt(db, `INSERT INTO members(email,name,role) VALUES(?,?,?)
-    ON CONFLICT(email) DO UPDATE SET name=excluded.name WHERE members.role=excluded.role`, address, name, role).run();
+  if (role === 'accountant' && user.role !== 'owner') deny();
+  if (!input.username) {
+    if (user.role !== 'owner') throw new ClientError('نام کاربری تنخواه‌دار را وارد کنید.');
+    const address = email(input.email);
+    const found = await stmt(db, 'SELECT * FROM members WHERE email=?', address).first();
+    const requested = await stmt(db, 'SELECT role FROM app_credentials WHERE email=?', address).first();
+    if (requested && requested.role !== role) throw new ClientError('نقش همکار با درخواست ثبت‌نام او یکسان نیست.', 409);
+    if (found?.role === 'owner') throw new ClientError('حساب مالک از این بخش قابل تغییر نیست.');
+    if (found && found.role !== role) throw new ClientError('این ایمیل قبلاً با نقش دیگری ثبت شده است.', 409);
+    await stmt(db, `INSERT INTO members(email,name,role) VALUES(?,?,?)
+      ON CONFLICT(email) DO UPDATE SET name=excluded.name WHERE members.role=excluded.role`, address, name, role).run();
+    return;
+  }
+  const username = clean(input.username, 'نام کاربری', 32).toLowerCase();
+  if (!/^[a-z][a-z0-9._-]{2,31}$/.test(username)) {
+    throw new ClientError('نام کاربری باید با حرف انگلیسی شروع شود و ۳ تا ۳۲ نویسه داشته باشد.');
+  }
+  const password = String(input.password ?? '');
+  if ([...password].length < 8) throw new ClientError('رمز عبور باید حداقل ۸ نویسه باشد.');
+  if (password !== input.confirm) throw new ClientError('تکرار رمز با رمز عبور یکسان نیست.');
+  const address = username + '@zaryaal.app';
+  const taken = await stmt(db, `SELECT 1 AS found FROM members WHERE email=?
+    UNION ALL SELECT 1 FROM app_credentials WHERE username=? OR email=?`, address, username, address).first();
+  if (taken) throw new ClientError('این نام کاربری قبلاً استفاده شده است.', 409);
+  // اگر حسابدار کد تفصیلی را انتخاب نکند، تفصیلی رسمی دفاتر با نام شخص
+  // به‌صورت خودکار پیدا و ثبت می‌شود.
+  const detail = code(input.detail, 'کد تفصیلی تنخواه‌دار') || (await matchActiveLedgerDetail(db, name))?.code || '';
+  if (detail) {
+    await assertSepidarCodes(db, [{ level: 'detail', code: detail, label: 'تفصیلی تنخواه‌دار' }]);
+    const linked = await stmt(db, 'SELECT custodian FROM fund_details WHERE code=?', detail).first();
+    if (linked) throw new ClientError('این کد تفصیلی به تنخواه دیگری متصل شده است.', 409);
+  }
+  const center = code(input.center, 'کد مرکز هزینه');
+  const centerName = clean(input.center_name, 'نام مرکز هزینه', 120, false);
+  const centerId = center ? await ensureCostCenter(db, center, centerName) : null;
+  const actor = 'zaryaal-account:' + username;
+  const { salt, hash } = await credential(password, env.AUTH_PEPPER);
+  const writes = [
+    stmt(db, 'INSERT INTO members(email,name,actor_id,role) VALUES(?,?,?,?)', address, name, actor, role),
+    stmt(db, `INSERT INTO app_credentials(email,actor_id,name,role,salt,password_hash,created,username)
+      VALUES(?,?,?,?,?,?,?,?)`, address, actor, name, role, salt, hash, now(), username),
+  ];
+  if (detail) writes.push(stmt(db, `INSERT INTO fund_details(custodian,code) VALUES(?,?)
+    ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, address, detail));
+  if (centerId) writes.push(stmt(db, 'INSERT OR IGNORE INTO fund_centers(custodian,center) VALUES(?,?)', address, centerId));
+  await db.batch(writes);
 }
 
 async function approveMember(db, user, input) {
@@ -187,23 +256,16 @@ async function approveMember(db, user, input) {
 }
 
 async function setDetail(env, user, input) {
-  requireOwner(user);
+  requireFinance(user);
   const db = env.DB;
   const target = await fund(db, user, input.fund);
   const account = code(input.code, 'کد تفصیلی تنخواه‌دار');
   const saved = await stmt(db, 'SELECT code FROM fund_details WHERE custodian=?', target).first();
   await assertSepidarCodes(db, [{ level: 'detail', code: account === saved?.code ? '' : account, label: 'تفصیلی تنخواه‌دار' }]);
-  if (input.ledger === true) {
-    const roster = await ledgerCustodians(env);
-    if (!roster.some(entry => entry.code === account)) missing();
-    const linked = await stmt(db, `INSERT INTO fund_details(custodian,code)
-      SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM fund_details WHERE code=? AND custodian<>?)
-      ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account, account, target).run();
-    if (!linked.meta.changes) throw new ClientError('این کد تفصیلی به تنخواه دیگری متصل شده است.', 409);
-    return;
-  }
-  await stmt(db, `INSERT INTO fund_details(custodian,code) VALUES(?,?)
-    ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account).run();
+  const linked = await stmt(db, `INSERT INTO fund_details(custodian,code)
+    SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM fund_details WHERE code=? AND custodian<>?)
+    ON CONFLICT(custodian) DO UPDATE SET code=excluded.code`, target, account, account, target).run();
+  if (!linked.meta.changes) throw new ClientError('این کد تفصیلی به تنخواه دیگری متصل شده است.', 409);
 }
 
 async function charge(db, user, input) {
@@ -709,12 +771,17 @@ async function api(request, env, url) {
   switch (path) {
     case '/api/centers': requireOwner(user); await costCenters(db, input); break;
     case '/api/centers/assign': requireOwner(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
-    case '/api/catalog/account': requireOwner(user); await manageCatalog(db, input); break;
+    case '/api/catalog/account': {
+      requireFinance(user);
+      if (user.role !== 'owner' && !['subsidiary', 'detail'].includes(input.level)) deny();
+      await manageCatalog(db, input);
+      break;
+    }
     case '/api/withdrawal/return': requireFinance(user); await confirmReturn(db, await fund(db, user, input.fund), user, input); break;
     case '/api/settings': await configure(db, user, input); break;
     case '/api/admin/records': return json(await adminChange(env, user, input));
     case '/api/category': await category(db, user, input); break;
-    case '/api/member': await member(db, user, input); break;
+    case '/api/member': await member(env, user, input); break;
     case '/api/member/approve': await approveMember(db, user, input); break;
     case '/api/detail': await setDetail(env, user, input); break;
     case '/api/charge': await charge(db, user, input); break;
@@ -777,6 +844,7 @@ export default {
     if (url.pathname === '/') {
       if (env.DB) {
         await provisionFixedUsers(env).catch(error => console.error('Account setup:', error.name));
+        await seedLedger(env).catch(error => console.error('Ledger seed:', error.name));
       }
       return html(asset.body);
     }

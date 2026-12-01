@@ -1,4 +1,5 @@
 import { ClientError, clean, code, missing, rows, stmt } from './common.js';
+import { ledgerCustodianDetails } from './ledger.js';
 
 const levels = new Set(['general', 'subsidiary', 'detail']);
 
@@ -108,14 +109,8 @@ async function ensurePettyCategories(env) {
   ]);
 }
 
-export async function ledgerCustodians(env) {
-  if (!env.ZARYAAL_LEDGER_PETTY_DETAILS) return [];
-  const configured = JSON.parse(env.ZARYAAL_LEDGER_PETTY_DETAILS);
-  if (!Array.isArray(configured)) throw new Error('Invalid petty cash ledger roster configuration');
-  const keys = JSON.stringify(configured.map(entry => code(entry, 'کد تفصیلی تنخواه‌دار', true)));
-  return rows(stmt(env.DB, `SELECT a.code,a.name FROM account_catalog a
-    WHERE a.level='detail' AND a.archived=0 AND a.code IN (SELECT value FROM json_each(?))
-    ORDER BY a.name,a.code`, keys));
+export function ledgerCustodians() {
+  return ledgerCustodianDetails.map(({ code: detailCode, name }) => ({ code: detailCode, name }));
 }
 
 export function catalog(db, includeArchived) {
@@ -167,10 +162,18 @@ export async function manageCatalog(db, input) {
   const entry = normalized(input);
   const parentAvailable = "(?='' OR EXISTS(SELECT 1 FROM account_catalog WHERE level='general' AND code=? AND archived=0))";
   if (operation === 'add') {
+    // کدی که قبلاً حذف شده با همین کد و عنوان دوباره فعال می‌شود.
     const added = await stmt(db, `INSERT INTO account_catalog(level,code,name,parent)
-      SELECT ?,?,?,? WHERE ` + parentAvailable + ' ON CONFLICT(level,code) DO NOTHING',
+      SELECT ?,?,?,? WHERE ` + parentAvailable + ` ON CONFLICT(level,code) DO UPDATE SET
+      name=excluded.name,parent=excluded.parent,archived=0
+      WHERE account_catalog.archived=1`,
     level, entry.code, entry.name, entry.parent, entry.parent, entry.parent).run();
-    if (!added.meta.changes) throw new ClientError('این کد قبلاً تعریف شده یا حساب کل انتخاب‌شده در دسترس نیست.', 409);
+    if (!added.meta.changes) {
+      const active = await stmt(db, `SELECT 1 AS found FROM account_catalog WHERE level=? AND code=? AND archived=0`,
+        level, entry.code).first();
+      throw new ClientError(active ? 'این کد قبلاً تعریف شده است. برای تغییر عنوان، همان کد را ویرایش کنید.' :
+        'حساب کل انتخاب‌شده در دسترس نیست.', 409);
+    }
     return;
   }
   if (operation !== 'edit') throw new ClientError('عملیات کدینگ معتبر نیست.');

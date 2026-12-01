@@ -99,7 +99,7 @@ const canEnterExpense = () => state?.user.role !== 'accountant';
 function currentRoute() {
   const [section, tab] = location.hash.slice(1).split('/');
   const requested = section === 'settings' ? 'admin' : section;
-  const page = Object.hasOwn(pages, requested) && (requested !== 'admin' || isOwner()) ? requested : 'dashboard';
+  const page = Object.hasOwn(pages, requested) && (requested !== 'admin' || canFinance()) ? requested : 'dashboard';
   return { page, tab };
 }
 
@@ -170,7 +170,7 @@ async function load(afterAuth = false) {
 function render() {
   if (!state) return;
   activePage = currentRoute().page;
-  $('#nav').innerHTML = Object.entries(pages).filter(([key]) => key !== 'admin' || isOwner()).map(([key, [label, glyph]]) =>
+  $('#nav').innerHTML = Object.entries(pages).filter(([key]) => key !== 'admin' || canFinance()).map(([key, [label, glyph]]) =>
     '<a href="#' + key + '"' + (key === activePage ? ' aria-current="page"' : '') + '>' + icon(glyph) + '<span>' + label + '</span></a>').join('');
   const username = state.user.name || state.user.email;
   $('#account').innerHTML = '<span class="avatar" aria-hidden="true">' + escape(username[0]) + '</span><div><strong>' + escape(username) + '</strong><small>' +
@@ -223,6 +223,38 @@ const newCover = () => canEnterExpense() ? btn('ساخت و تحویل روکش'
 const coverNumber = cover => cover.number ?? cover.seq;
 const pager = name => moreFlags[name] ? '<div class="pager">' + btn('نمایش ردیف‌های قدیمی‌تر', 'more', 'soft compact', '', 'data-kind="' + name + '"') + '</div>' : '';
 
+function fundsOverview() {
+  const funds = state.funds ?? [];
+  if (!funds.length) return '';
+  if (!canFinance()) {
+    const fund = funds[0];
+    return '<article class="my-fund"><span class="my-fund-id"><span class="fund-avatar">' + escape(fund.name[0] || 'ت') +
+      '</span><span><strong>' + escape(fund.name) + '</strong><small>' + (fund.detail ? 'تفصیلی ' + escape(fund.detail) : 'کد تفصیلی تعیین نشده') +
+      '</small></span></span><span class="my-fund-balance"><small>مانده قابل مصرف</small><b>' + fm(fund.balance) +
+      ' <span>ریال</span></b></span>' + (fund.pending ? '<span class="pill submitted">' + fm(fund.pending) + ' روکش در انتظار</span>' : '') + '</article>';
+  }
+  const cards = funds.map(fund => {
+    const active = fund.email === state.target;
+    const chips = [
+      fund.pending ? '<span class="pill submitted">' + fm(fund.pending) + ' در انتظار</span>' : '',
+      fund.ready ? '<span class="pill">' + fm(fund.ready) + ' آماده تحویل</span>' : '',
+      fund.personal ? '<span class="pill returned">' + fm(fund.personal) + ' برداشت باز</span>' : '',
+    ].join('');
+    return '<button type="button" class="fund-card' + (active ? ' is-active' : '') + '" data-action="pick-fund" data-id="' +
+      escape(fund.email) + '"' + (active ? ' aria-current="true"' : '') + '>' +
+      '<span class="fund-head"><span class="fund-avatar">' + escape(fund.name[0] || 'ت') + '</span><span class="fund-title"><strong>' +
+      escape(fund.name) + '</strong><small>' + (fund.detail ? 'تفصیلی ' + escape(fund.detail) : 'بدون تفصیلی') +
+      (fund.centers ? ' · ' + fm(fund.centers) + ' مرکز هزینه' : '') + '</small></span>' +
+      (active ? '<span class="fund-flag">انتخاب‌شده</span>' : '') + '</span>' +
+      '<span class="fund-balance"><small>مانده</small><b>' + fm(fund.balance) + '</b><span>ریال</span></span>' +
+      '<span class="fund-stats"><span><small>شارژ</small>' + fm(fund.charged) + '</span><span><small>پرداخت</small>' +
+      fm(fund.spent) + '</span><span><small>آخرین فعالیت</small>' + (fund.last_at ? chron(fund.last_at) : '—') + '</span></span>' +
+      (chips ? '<span class="fund-chips">' + chips + '</span>' : '') + '</button>';
+  }).join('');
+  return '<section class="funds-block"><div class="funds-head"><h2>تنخواه‌داران</h2><span>' + fm(funds.length) +
+    ' تنخواه فعال</span></div><div class="fund-grid">' + cards + '</div></section>';
+}
+
 function dashboard() {
   const s = state.summary;
   const followUp = canFinance() ? state.followUp : s;
@@ -241,8 +273,11 @@ function dashboard() {
     ...(state.config.auto_cover_balance ? [['بستن خودکار روکش', 'وقتی مانده کمتر از ' + fm(state.config.auto_cover_balance) + ' ریال شود.']] : []),
   ].map(([title, description]) => '<div class="check-row">' + icon('check') + '<div><strong>' + title + '</strong><small>' + description + '</small></div></div>').join('');
   const latest = state.expenses.slice(0, 5);
-  return heading('نمای کلی تنخواه', fundCaption('هزینه‌ها، مانده و روکش‌ها'), newCharge() + newWithdrawal() + newExpense()) +
-    '<div class="overview">' + metrics + '</div>' + reviewQueue() +
+  return heading(canFinance() ? 'نمای کلی تنخواه‌ها' : 'تنخواه من',
+    canFinance() ? 'وضعیت همه تنخواه‌داران در یک نگاه · برای دیدن هر تنخواه، کارت همان شخص را انتخاب کنید'
+      : fundCaption('مانده، هزینه‌ها و روکش‌های من'),
+    newCharge() + newWithdrawal() + newExpense()) +
+    fundsOverview() + '<div class="overview">' + metrics + '</div>' + reviewQueue() +
     '<div class="review-inbox">' + section('خط قرمزها و برداشت‌های شخصی',
       '<div class="panel-body cover-meta"><span><b>' + fm(followUp.flagged) + '</b> ردیف خط قرمز</span><span><b>' + fm(followUp.personal) +
       '</b> ریال برداشت شخصی در انتظار وصول</span></div>',
@@ -324,21 +359,21 @@ function covers() {
 
 function settings() {
   const tabs = {
-    admin: ['مدیریت داده‌ها', 'ویرایش و حذف اطلاعات هر بخش', 'list'],
-    people: ['کاربران و ثبت‌نام', state.requests.length ? fm(state.requests.length) + ' درخواست در انتظار تأیید' : 'تأیید ثبت‌نام و تعیین نقش', 'check'],
-    rules: ['قواعد ثبت', 'سقف هزینه، فاکتور و تحویل روکش', 'expense'],
-    accounts: ['حساب‌های سپیدار', 'حساب تنخواه، دسته‌های هزینه و کدینگ', 'folder'],
-    centers: ['مراکز هزینه', 'تعریف مرکز و تخصیص به تنخواه', 'list'],
+    ...(isOwner() ? { admin: ['مدیریت داده‌ها', 'ویرایش و حذف اطلاعات هر بخش', 'list'] } : {}),
+    people: ['کاربران', isOwner() && state.requests.length ? fm(state.requests.length) + ' درخواست در انتظار تأیید' : 'تعریف تنخواه‌دار و تفصیلی او', 'check'],
+    ...(isOwner() ? { rules: ['قواعد ثبت', 'سقف هزینه، فاکتور و تحویل روکش', 'expense'] } : {}),
+    accounts: ['حساب‌های سپیدار', isOwner() ? 'حساب تنخواه، دسته‌های هزینه و کدینگ' : 'تعریف معین‌ها و کدهای تفصیلی', 'folder'],
+    ...(isOwner() ? { centers: ['مراکز هزینه', 'تعریف مرکز و تخصیص به تنخواه', 'list'] } : {}),
   };
   const requested = location.hash.split('/')[1];
-  const active = Object.hasOwn(tabs, requested) ? requested : 'admin';
+  const active = Object.hasOwn(tabs, requested) ? requested : Object.keys(tabs)[0];
   const navigation = '<div class="settings-menu" role="navigation" aria-label="بخش‌های تنظیمات">' +
     Object.entries(tabs).map(([key, [title, description, glyph]]) =>
       '<a href="#admin/' + key + '"' + (key === active ? ' aria-current="page"' : '') +
       '><span class="settings-icon">' + icon(glyph) + '</span><span><strong>' + title +
       '</strong><small>' + description + '</small></span></a>').join('') + '</div>';
-  const panels = { rules: registrationRules, accounts: accountingSettings, centers: centersPanel, people: peopleSettings, admin: adminPanel };
-  return '<div class="settings-page">' + heading('پنل مدیریت زریال', '') + navigation +
+  const panels = { rules: registrationRules, accounts: isOwner() ? accountingSettings : detailSettings, centers: centersPanel, people: peopleSettings, admin: adminPanel };
+  return '<div class="settings-page">' + heading(isOwner() ? 'پنل مدیریت زریال' : 'مدیریت تنخواه‌داران', '') + navigation +
     '<div class="settings-content">' + panels[active]() + '</div></div>';
 }
 
@@ -533,42 +568,24 @@ function peopleSettings() {
     table(['نام','ایمیل',''], state.requests.map(r =>
       '<tr><td>' + escape(r.name) + '</td><td><bdi>' + escape(r.email) + '</bdi></td><td>' + btn('تعیین نقش و تأیید', 'enrol', 'secondary compact', '', 'data-id="' +
         escape(r.email) + '"') + '</td></tr>').join(''))) : '';
-  return requests + section('همکاران دارای دسترسی', table(['نام', 'شناسه ورود', 'نقش'], state.members.map(m =>
-    '<tr><td>' + escape(m.name) + '</td><td><bdi>' + escape(m.username || m.email) + '</bdi></td><td>' +
-    escape(roles[m.role]) + '</td></tr>').join('')) +
-    '<p class="inline-note">همکار جدید با ایمیل ChatGPT ثبت‌نام می‌کند. تعیین نقش و تأیید دسترسی از همین پنل انجام می‌شود.</p>',
-    btn('افزودن همکار', 'member', 'secondary compact', 'plus'));
+  return requests + section('تنخواه‌داران و همکاران', table(['نام', 'نام کاربری', 'نقش', 'تفصیلی'], state.members.map(m =>
+    '<tr><td>' + escape(m.name) + '</td><td><bdi>' + escape(m.username || '—') + '</bdi></td><td>' +
+    escape(roles[m.role]) + '</td><td><bdi>' + escape(m.detail || '—') + '</bdi></td></tr>').join('')) +
+    '<p class="inline-note">تنخواه‌دار را با نام کاربری و رمز دلخواه بسازید و کد تفصیلی و مرکز هزینه‌اش را همان‌جا ثبت کنید.</p>',
+    btn('افزودن تنخواه‌دار', 'member', 'secondary compact', 'plus'));
 }
 
 function ledgerCustodiansPanel() {
   const roster = state.ledgerCustodians ?? [];
   if (!roster.length) return '';
-  const fundsByDetail = new Map(state.members.filter(member => member.detail).map(member => [member.detail, member]));
-  const rows = roster.map(entry => {
-    const member = fundsByDetail.get(entry.code);
-    return '<tr><td>' + escape(entry.name) + '</td><td><bdi>' + escape(entry.code) + '</bdi></td><td>' +
-      (member ? escape(member.name) : 'آماده اتصال') + '</td><td>' + (member ? '' :
-        btn('اتصال به تنخواه اپ', 'link-ledger-custodian', 'secondary compact', '',
-          'data-id="' + escape(entry.code) + '" aria-label="اتصال حساب ' + escape(entry.name) + '"')) + '</td></tr>';
-  }).join('');
-  return section('تنخواه‌دارهای دفاتر ۱۴۰۵', table(['تنخواه‌دار', 'کد تفصیلی سپیدار', 'تنخواه متصل', ''], rows),
-    '', 'برای استفاده از کد در سند، آن را به تنخواه همان شخص در برنامه متصل کنید.');
-}
-
-function linkLedgerCustodian(code) {
-  const entry = state.ledgerCustodians?.find(row => row.code === code);
-  if (!entry) return;
-  const funds = state.members.filter(member => member.role === 'custodian' || member.role === 'owner');
-  showDialog('اتصال تفصیلی به تنخواه', '<form data-form="ledger-link" data-id="' + escape(entry.code) +
-    '"><p class="sub">' + escape(entry.name) + ' · <bdi>' + escape(entry.code) + '</bdi></p>' +
-    field('تنخواه این شخص در برنامه', select('member_fund', funds.map(member => [
-      member.email, member.name + (member.detail ? ' · ' + member.detail : ''),
-    ]), '', 'انتخاب تنخواه'), 'کد تفصیلی تنخواه انتخاب‌شده با این کد به‌روز می‌شود.') +
-    submitRow('ذخیره اتصال') + '</form>');
+  const rows = roster.map(entry => '<tr><td>' + escape(entry.name) + '</td><td><bdi>' + escape(entry.code) + '</bdi></td><td>' +
+    (entry.member ? escape(entry.member) : '<span class="sub">بدون تنخواه در اپ</span>') + '</td></tr>').join('');
+  return section('تنخواه‌دارهای دفاتر ۱۴۰۵', table(['تنخواه‌دار', 'کد تفصیلی سپیدار', 'تنخواه متصل'], rows),
+    '', 'کد تفصیلی هر تنخواه‌دار خودکار از دفاتر خوانده و به همان نام در برنامه وصل می‌شود؛ اتصال دستی لازم نیست.');
 }
 
 function fundDetailsPanel() {
-  const funds = state.members.filter(member => member.role === 'custodian' || member.role === 'owner');
+  const funds = state.members.filter(member => member.role === 'custodian' || member.has_fund_history);
   const entries = funds.map(member => '<tr><td><strong>' + escape(member.name) + '</strong><small class="sub fund-address"><bdi>' +
     escape(member.email) + '</bdi></small></td><td><bdi>' + escape(member.detail || 'تعیین نشده') + '</bdi></td><td>' +
     btn(member.detail ? 'ویرایش' : 'تعیین کد', 'fund-detail', 'secondary compact', '', 'data-id="' + escape(member.email) +
@@ -1050,12 +1067,56 @@ function categoryForm(id) {
     '> دسته برای ثبت هزینه فعال باشد</label></div>' + submitRow('ذخیره دسته') + '</form>');
 }
 
-function memberForm() {
-  showDialog('افزودن همکار', '<form data-form="member"><div class="form-grid">' +
-    field('نام همکار', input('name', '', 'required maxlength="80"')) +
-    field('نقش', select('role', [['custodian', 'تنخواه‌دار'], ['accountant', 'حسابدار']], 'custodian')) +
-    field('ایمیل حساب ChatGPT', input('email', '', 'type="email" dir="ltr" required maxlength="254"'), '', true) +
-    '</div>' + submitRow('ذخیره همکار') + '</form>');
+async function ensureAccounts() {
+  if (accountsLoaded) return;
+  accountsLoaded = true;
+  try {
+    accounts = await api('catalog');
+  } catch {
+    accounts = [];
+    accountsLoaded = false;
+  }
+}
+
+function detailSettings() {
+  if (!accountsLoaded) {
+    ensureAccounts().then(() => {
+      const route = currentRoute();
+      if (accountsLoaded && route.page === 'admin' && route.tab === 'accounts') render();
+    });
+  }
+  const subsidiaries = accounts.filter(account => account.level === 'subsidiary' && !account.archived);
+  const subsidiaryRows = subsidiaries.slice(0, 300).map(account => '<tr><td><bdi>' + escape(account.code) + '</bdi></td><td>' + escape(account.name) +
+    '</td><td>' + btn('ویرایش', 'catalog-edit', 'secondary compact', '', 'data-level="subsidiary" data-id="' + escape(account.code) +
+      '" aria-label="ویرایش ' + escape(account.name) + '"') + btn('حذف', 'catalog-remove', 'danger compact', '', 'data-level="subsidiary" data-id="' +
+      escape(account.code) + '" aria-label="حذف ' + escape(account.name) + '"') + '</td></tr>').join('');
+  const metain = section('کدهای معین سپیدار', subsidiaryRows ? table(['کد', 'عنوان', ''], subsidiaryRows) :
+    '<p class="inline-note">' + (accountsLoaded ? 'کد معینی ثبت نشده است.' : 'در حال بارگیری کدها…') + '</p>',
+    btn('افزودن معین', 'catalog-add', 'secondary compact', 'plus', 'data-level="subsidiary"'),
+    'معین‌ها همان حساب‌های سپیدارند که در دسته‌های هزینه و سند تنخواه به‌کار می‌روند؛ کد و عنوان رسمی سپیدار را وارد کنید.');
+  const details = accounts.filter(account => account.level === 'detail' && !account.archived);
+  const rows = details.slice(0, 300).map(account => '<tr><td><bdi>' + escape(account.code) + '</bdi></td><td>' + escape(account.name) + '</td><td>' +
+    btn('حذف', 'catalog-remove', 'danger compact', '', 'data-level="detail" data-id="' + escape(account.code) + '"') + '</td></tr>').join('');
+  return metain + section('کدهای تفصیلی', rows ? table(['کد', 'عنوان', ''], rows) :
+    '<p class="inline-note">' + (accountsLoaded ? 'کد تفصیلی فعالی ثبت نشده است.' : 'در حال بارگیری کدها…') + '</p>',
+    btn('افزودن تفصیلی', 'catalog-add', 'secondary compact', 'plus', 'data-level="detail"'),
+    details.length ? fm(details.length) + ' کد تفصیلی فعال؛ تفصیلی تنخواه‌داران و مراکز هزینه خودکار اضافه می‌شوند و بقیه کدها را با دکمه افزودن ثبت کنید. کد حذف‌شده با همان کد دوباره فعال می‌شود.'
+      : 'تفصیلی تنخواه‌داران و مراکز هزینه خودکار اضافه می‌شوند؛ کد جدید را با عنوان رسمی سپیدار وارد کنید.');
+}
+
+async function memberForm() {
+  await ensureAccounts();
+  showDialog('افزودن تنخواه‌دار', '<form data-form="member"><div class="form-grid">' +
+    field('نام و نام خانوادگی', input('name', '', 'required maxlength="80"')) +
+    (isOwner() ? field('نقش', select('role', [['custodian', 'تنخواه‌دار'], ['accountant', 'حسابدار']], 'custodian')) : '') +
+    field('نام کاربری', input('username', '', 'dir="ltr" required maxlength="32" pattern="[A-Za-z][A-Za-z0-9._-]{2,31}" placeholder="yousefi"'),
+      'با همین نام کاربری وارد می‌شود.') +
+    field('رمز عبور', '<input name="password" type="password" dir="ltr" minlength="8" maxlength="64" required autocomplete="new-password">') +
+    field('تکرار رمز عبور', '<input name="confirm" type="password" dir="ltr" minlength="8" maxlength="64" required autocomplete="new-password">') +
+    field('کد تفصیلی سپیدار', accountPicker('detail', '', 'detail'), 'تفصیلی همین شخص در دفاتر (مثل ۱۰۲۱۲).') +
+    field('کد مرکز هزینه', input('center', '', 'dir="ltr" maxlength="32" placeholder="1001"')) +
+    field('نام مرکز هزینه', input('center_name', '', 'maxlength="120" placeholder="دفتر مرکزی"')) +
+    '</div>' + submitRow('ذخیره تنخواه‌دار') + '</form>');
 }
 
 async function more(kind, button) {
@@ -1084,7 +1145,11 @@ document.addEventListener('click', async event => {
       case 'tour': showTour(0); break;
       case 'tour-prev': showTour(tourIndex - 1); break;
       case 'tour-next': showTour(tourIndex + 1); break;
-      case 'tour-finish': dialog.close(); break;
+      case 'tour-finish':
+        if (state) finishTour(state.user.role);
+        tourOpen = false;
+        dialog.close();
+        break;
       case 'logout':
         await api('auth/logout', {});
         accounts = [];
@@ -1115,7 +1180,7 @@ document.addEventListener('click', async event => {
       case 'show-expense': showExpense(r); break;
       case 'expense-history': await showExpenseHistory(r); break;
       case 'catalog': await showCatalog(); break;
-      case 'catalog-add': accountForm('add', catalogLevel); break;
+      case 'catalog-add': accountForm('add', level || catalogLevel); break;
       case 'catalog-edit': accountForm('edit', level, id); break;
       case 'catalog-remove': accountForm('remove', level, id); break;
       case 'catalog-restore': accountForm('restore', level, id); break;
@@ -1141,8 +1206,11 @@ document.addEventListener('click', async event => {
       case 'return': await reviewForm(id, 'returned'); break;
       case 'category': categoryForm(id); break;
       case 'fund-detail': fundDetailForm(id); break;
-      case 'link-ledger-custodian': linkLedgerCustodian(id); break;
-      case 'member': memberForm(); break;
+      case 'member': await memberForm(); break;
+      case 'pick-fund':
+        for (const scope of ['dashboard', 'expenses', 'charges', 'covers']) fundSelections.set(scope, id);
+        await load();
+        break;
       case 'more': await more(kind, control); break;
       case 'void':
         if (r) showDialog('لغو هزینه', '<form data-form="void" data-id="' + r.id + '" data-rev="' + r.rev +
@@ -1179,7 +1247,7 @@ document.addEventListener('submit', async event => {
     withdrawal: 'برداشت شخصی برای پیگیری حسابدار ثبت شد.', 'withdrawal-return': 'برگشت وجه ثبت شد.',
     expense: 'هزینه و مدارک ثبت شد.', charge: 'شارژ ثبت شد و مانده افزایش یافت.', cover: 'روکش و ضمائم به حسابدار تحویل شد.',
     review: form.dataset.decision === 'approved' ? (data.has('number') ? 'بررسی ثبت شد. سند هزینه‌های پذیرفته‌شده آماده است.' : 'خط قرمزها ثبت شدند.') : 'روکش برای اصلاح برگشت خورد.',
-    settings: 'تنظیمات ذخیره شد.', 'ledger-link': 'تفصیلی به تنخواه متصل شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'همکار در برنامه تعریف شد.',
+    settings: 'تنظیمات ذخیره شد.', category: 'دسته ذخیره شد.', detail: 'کد تفصیلی ذخیره شد.', member: 'تنخواه‌دار با نام کاربری و تفصیلی ثبت شد.',
     enrol: 'دسترسی همکار فعال شد.', void: 'هزینه لغو شد.',
     catalog: 'فهرست کدهای سپیدار به‌روز شد.',
     'catalog-account': { add: 'حساب اضافه شد.', edit: 'حساب به‌روز شد.', remove: 'حساب حذف شد.', restore: 'حساب بازیابی شد.' }[form.dataset.operation], centers: 'مراکز هزینه ذخیره شدند.',
@@ -1246,11 +1314,6 @@ document.addEventListener('submit', async event => {
           return { code, name: title };
         }) : [{ code: data.get('center_code'), name: data.get('center_name') }];
       }
-      if (name === 'ledger-link') {
-        body.fund = data.get('member_fund');
-        body.code = form.dataset.id;
-        body.ledger = true;
-      }
       if (name === 'charge') body.fund = data.get('fund');
       if (name === 'assign-centers') {
         body.fund = form.dataset.fund;
@@ -1269,7 +1332,7 @@ document.addEventListener('submit', async event => {
       }
       if (name === 'category') body.active = data.has('active');
       if (name === 'cover') body.expenses = data.getAll('expense');
-      const paths = { 'admin-record': 'admin/records', 'ledger-link': 'detail', 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
+      const paths = { 'admin-record': 'admin/records', 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
       result = name === 'enrol' ? await api('member/approve', { email: form.dataset.id, role: body.role }) : await api(paths[name] ?? name, body);
     }
     if (result?.xls_url) {
@@ -1289,7 +1352,7 @@ document.addEventListener('submit', async event => {
     await load();
     if (closed.length === 1) await showCover(closed[0].id);
     else if (name === 'withdrawal' || name === 'withdrawal-return') await showExceptions();
-    else if (name === 'catalog' || name === 'catalog-account') await showCatalog();
+    else if (name === 'catalog' || name === 'catalog-account') { if (isOwner()) await showCatalog(); else render(); }
     else if (name === 'cover' || name === 'review') await showCover(result.id || form.dataset.id);
   } catch (error) {
     if (errorBox.isConnected) errorBox.textContent = error.message;

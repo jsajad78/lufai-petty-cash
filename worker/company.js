@@ -22,6 +22,18 @@ export async function costCenters(db, input) {
     FROM json_each(?) WHERE 1 ON CONFLICT(code) DO UPDATE SET name=excluded.name,active=1`, JSON.stringify(normalized)).run();
 }
 
+export async function ensureCostCenter(db, centerCode, name) {
+  const existing = await stmt(db, 'SELECT id FROM cost_centers WHERE code=?', centerCode).first();
+  if (existing) {
+    if (name) await stmt(db, 'UPDATE cost_centers SET name=?,active=1 WHERE id=?', name, existing.id).run();
+    return existing.id;
+  }
+  const id = crypto.randomUUID();
+  await stmt(db, 'INSERT INTO cost_centers(id,code,name) VALUES(?,?,?)', id, centerCode,
+    name || 'مرکز هزینه ' + centerCode).run();
+  return id;
+}
+
 export async function assignCenters(db, target, selected) {
   if (!Array.isArray(selected) || selected.length > 75) throw new ClientError('فهرست مراکز هزینه نامعتبر است.');
   const ids = [...new Set(selected.map(uuid))];

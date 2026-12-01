@@ -20,6 +20,7 @@ export async function localRuntime(mode) {
     ['0004_catalog_management', db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='catalog_seed'").get()],
     ['0005_petty_exceptions', db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='personal_withdrawals'").get()],
     ['0006_member_status', db.prepare("SELECT name FROM pragma_table_info('members') WHERE name='active'").get()],
+    ['0007_custodian_accounts', db.prepare("SELECT name FROM pragma_table_info('app_credentials') WHERE name='username'").get()],
   ];
   for (const [migration, applied] of pending) {
     if (applied) continue;
