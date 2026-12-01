@@ -1,1 +1,15 @@
-{"name":"lufai-petty-cash","private":true,"type":"module","scripts":{"dev":"node scripts/preview.mjs","build":"node scripts/build.mjs","test":"node scripts/smoke.mjs"}}
+{
+  "name": "lufai-petty-cash",
+  "private": true,
+  "type": "module",
+  "description": "تنخواه لوفای — دستیار ایجنتیک تنخواه با Google Sheets و Apps Script",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test tests/*.test.mjs",
+    "dev": "node scripts/build.mjs && node tests/dev-server.mjs",
+    "push:gas": "node scripts/build.mjs && clasp push -f"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2"
+  }
+}

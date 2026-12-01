@@ -1,0 +1,27 @@
+# Pushes apps-script/ to your Apps Script project and updates the live web app on every push to main.
+# Needs repository secrets: CLASPRC_JSON (content of ~/.clasprc.json after `clasp login`),
+# SCRIPT_ID (Apps Script ▸ Project Settings ▸ Script ID), DEPLOYMENT_ID (Deploy ▸ Manage deployments).
+# Without these secrets the job is skipped; you can always deploy by hand (see README).
+name: deploy
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HAS_SECRETS: ${{ secrets.CLASPRC_JSON != '' && secrets.SCRIPT_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_SECRETS == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_SECRETS == 'true'
+        with: { node-version: 22 }
+      - if: env.HAS_SECRETS == 'true'
+        run: |
+          npm ci && npm test
+          npm i -g @google/clasp@2.4.2
+          echo '${{ secrets.CLASPRC_JSON }}' > ~/.clasprc.json
+          echo '{"scriptId":"${{ secrets.SCRIPT_ID }}","rootDir":"apps-script"}' > .clasp.json
+          clasp push -f
+          if [ -n "${{ secrets.DEPLOYMENT_ID }}" ]; then clasp deploy -i "${{ secrets.DEPLOYMENT_ID }}" -d "github ${GITHUB_SHA::7}"; fi

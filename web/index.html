@@ -1,33 +1,29 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#241328">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="تنخواه زریال">
-<title>تنخواه زریال</title>
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" type="image/png" href="/favicon.ico">
-<link rel="apple-touch-icon" href="/pwa-192.png">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" type="module"></script>
+<title>تنخواه لوفای</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300..800&display=swap">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main id="auth" class="auth-shell"><div class="auth-loading">در حال باز کردن تنخواه زریال…</div></main>
-<div class="layout" hidden>
+<div class="app">
   <aside class="sidebar">
-    <a href="#dashboard" class="brand" aria-label="تنخواه زریال"><img class="brand-mark" src="/brand/official.webp" width="45" height="45" alt=""><span><b>زریال</b><small>مدیریت تنخواه با لوفای</small></span></a>
-    <nav id="nav" aria-label="بخش‌های تنخواه"></nav>
+    <div class="brand"><img src="brand/lufai-official.webp" width="40" height="40" alt="LUFAI"><span><b>تنخواه لوفای</b><small>دستیار هوشمند تنخواه‌گردان</small></span></div>
+    <nav id="nav" aria-label="بخش‌ها"></nav>
+    <div class="who" id="who"></div>
   </aside>
   <main class="main">
-    <header class="top"><div id="crumb">مدیریت تنخواه</div><div class="top-tools"><div id="account" class="account"></div><div id="top-actions"></div></div></header>
-    <div class="content" id="view" aria-live="polite"><div class="loading">در حال دریافت اطلاعات تنخواه…</div></div>
+    <div class="view" id="view" aria-live="polite"></div>
   </main>
 </div>
-<dialog id="dialog"><div id="dialog-body"></div></dialog>
+<dialog id="modal"><div id="modal-body"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+<script src="config.js"></script>
+<script type="module" src="main.js"></script>
 </body>
 </html>

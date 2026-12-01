@@ -1,4 +1,5 @@
-dist/
-.preview/
-outputs/
-.env
+node_modules/
+.clasp.json
+.clasprc.json
+*.log
+.DS_Store
