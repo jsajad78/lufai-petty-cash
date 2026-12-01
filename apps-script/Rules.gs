@@ -59,8 +59,8 @@ const faNum = v => String(v).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[d]);
 const DEFAULT_SETTINGS = {
   company: 'شرکت نمونه',
   displayUnit: 'rial',             // amounts are shown, entered and stored in rial
-  ceiling: 500_000_000,            // سقف تنخواه هر تنخواه‌دار (۵۰ میلیون تومان)
-  noInvoiceLimit: 2_000_000,       // تا این مبلغ فاکتور لازم نیست (۲۰۰ هزار تومان)
+  ceiling: 500000000,            // سقف تنخواه هر تنخواه‌دار (۵۰ میلیون تومان)
+  noInvoiceLimit: 2000000,       // تا این مبلغ فاکتور لازم نیست (۲۰۰ هزار تومان)
   slipRequired: true,              // فیش پرداخت برای پرداخت غیرنقدی بالای حد
   maxAgeDays: 60,                  // هزینهٔ قدیمی‌تر از این باید توضیح داشته باشد
   maxSingle: 0,                    // سقف یک قلم (۰ یعنی بدون سقف)

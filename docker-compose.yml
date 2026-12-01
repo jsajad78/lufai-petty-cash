@@ -1,0 +1,27 @@
+# petty.lufai.ir — front door for the Apps Script app.
+# The server already runs other sites (e.g. app.lufai.ir), so by default this does NOT touch ports 80/443:
+#   docker compose up -d --build        → app on 127.0.0.1:${PETTY_PORT:-8090}; add a petty.lufai.ir vhost
+#                                          to the existing reverse proxy (nginx/Caddy) pointing there.
+#   docker compose --profile caddy up -d --build   → only on a server with nothing else on 80/443.
+# Needs .env next to this file with APPS_SCRIPT_URL (see server/.env.example).
+name: petty
+services:
+  app:
+    build: { context: ., dockerfile: server/Dockerfile }
+    env_file: .env
+    restart: always
+    ports: ["127.0.0.1:${PETTY_PORT:-8090}:8080"]
+  caddy:
+    profiles: [caddy]
+    image: caddy:2-alpine
+    restart: always
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment: { DOMAIN: "${DOMAIN:-petty.lufai.ir}" }
+    volumes:
+      - ./server/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app]
+volumes:
+  caddy_data:
+  caddy_config:

@@ -10,6 +10,8 @@
     "push:gas": "node scripts/build.mjs && clasp push -f"
   },
   "devDependencies": {
-    "esbuild": "0.24.2"
+    "esbuild": "0.24.2",
+    "vazirmatn": "33.0.3",
+    "xlsx": "0.18.5"
   }
 }

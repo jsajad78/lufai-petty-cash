@@ -49,6 +49,28 @@
 
 از آن به بعد هر push روی `main` بعد از قبولی تست‌ها، خودش روی Apps Script و همان لینک قبلی منتشر می‌شود.
 
+## میزبانی روی سرور خودتان (petty.lufai.ir)
+
+اگر کاربران به Google یا cdnjs دسترسی پایدار ندارند، صفحه از سرور خودتان سرو می‌شود و فقط سرور با Apps Script حرف می‌زند. داده همچنان در Google Sheet و Drive می‌ماند و کلید Claude در Script Properties.
+
+```
+مرورگر ──▶ petty.lufai.ir (Caddy + server/server.mjs) ──/api──▶ Apps Script /exec ──▶ Sheet, Drive, Claude
+```
+
+- فونت Vazirmatn و کتابخانهٔ Excel داخل image قرار می‌گیرند. صفحه هیچ درخواست خارجی ندارد.
+- نصب روی Ubuntu (یک بار):
+  ```bash
+  curl -fsSL https://get.docker.com | sh
+  git clone https://github.com/jsajad78/lufai-petty-cash.git /opt/petty && cd /opt/petty
+  cp server/.env.example .env   # APPS_SCRIPT_URL را با لینک /exec پر کنید
+  docker compose up -d --build   # فقط روی 127.0.0.1:8090؛ پورت 80/443 دست نمی‌خورد
+  ```
+- روی سروری که سایت دیگری (مثل app.lufai.ir) دارد، یک vhost برای petty.lufai.ir به reverse proxy موجود اضافه کنید. نمونهٔ nginx: `server/nginx-petty.conf`. روی سرور خالی: `docker compose --profile caddy up -d --build`.
+- به‌روزرسانی: `cd /opt/petty && git pull && docker compose up -d --build`
+- هر دو سرویس `restart: always` هستند و بعد از ری‌استارت سرور خودکار بالا می‌آیند.
+- DNS: رکورد `A petty → IP سرور`. اگر Cloudflare روشن است، SSL/TLS را روی **Full (strict)** بگذارید.
+- بعد از هر `npm run push:gas`، در Apps Script یک **New version** از همان deployment منتشر کنید تا `/exec` به‌روز شود.
+
 ## کاربران
 
 | نقش | نام کاربری | رمز اولیه |
