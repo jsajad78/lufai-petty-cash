@@ -17,6 +17,10 @@ for (const [route, file, type, binary] of [
   ['/brand/OFL.txt', 'brand/OFL.txt', 'text/plain; charset=utf-8'],
   ['/print.js', 'print.js', 'text/javascript; charset=utf-8'],
   ['/style.css', 'style.css', 'text/css; charset=utf-8'],
+  ['/manifest.webmanifest', 'manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  ['/sw.js', 'sw.js', 'text/javascript; charset=utf-8'],
+  ['/pwa-192.png', 'brand/pwa-192.png', 'image/png', true],
+  ['/pwa-512.png', 'brand/pwa-512.png', 'image/png', true],
 ]) {
   assets[route] = { body: await readFile('web/' + file, binary ? 'base64' : 'utf8'), type, binary };
 }

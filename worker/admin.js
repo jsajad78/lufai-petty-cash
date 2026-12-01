@@ -1,4 +1,4 @@
-import { ClientError, clean, code, date, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
+import { ClientError, clean, code, date, deny, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { manageCatalog } from './accounts.js';
 import { usernameFor } from './auth.js';
 
@@ -65,9 +65,9 @@ async function changeCharge(db, id, operation, input) {
   const value = integer(input.amount, 'مبلغ شارژ');
   const method = clean(input.method, 'روش پرداخت');
   if (!['transfer','paper','cash','card'].includes(method)) throw new ClientError('روش پرداخت معتبر نیست.');
-  changed(await stmt(db, `UPDATE charges AS r SET amount=?,date=?,method=?,reference=?,description=?
+  changed(await stmt(db, `UPDATE charges AS r SET amount=?,date=?,method=?,description=?
     WHERE id=? AND (? >= r.amount OR ${balanceAfterCharge})`, value, date(input.date), method,
-  clean(input.reference, 'شماره پیگیری', 100), clean(input.description, 'شرح', 250, false), id, value, value).run(), message);
+  clean(input.description, 'شرح', 250, false), id, value, value).run(), message);
 }
 
 async function changeCover(db, id, operation, input) {
@@ -127,14 +127,11 @@ async function changeWithdrawal(env, id, operation, input, payment) {
     changed(await stmt(db, 'DELETE FROM personal_withdrawals WHERE id=?', id).run(), 'برداشت پیدا نشد.');
     return;
   }
-  const reference = clean(digits(input.reference), 'شماره پیگیری', 100);
-  const returned = input.returned_reference == null ? null : clean(digits(input.returned_reference), 'شماره پیگیری برگشت', 100, false);
-  const update = stmt(db, `UPDATE personal_withdrawals AS r SET amount=?,date=?,reference=?,description=?,payment=COALESCE(?,payment),
-    returned_reference=CASE WHEN returned_at IS NOT NULL AND ?<>'' THEN ? ELSE returned_reference END
-    WHERE id=? AND NOT EXISTS(SELECT 1 FROM expenses e WHERE e.custodian=r.custodian AND e.reference=? AND e.state<>'void')`,
-  integer(input.amount, 'مبلغ برداشت'), date(input.date), reference, clean(input.description, 'شرح برداشت', 220),
-  payment?.key ?? null, returned, returned, id, reference);
-  const message = 'برداشت پیدا نشد یا شماره پیگیری با یک هزینه مشترک است.';
+  const update = stmt(db, `UPDATE personal_withdrawals AS r SET amount=?,date=?,description=?,payment=COALESCE(?,payment)
+    WHERE id=?`,
+  integer(input.amount, 'مبلغ برداشت'), date(input.date), clean(input.description, 'شرح برداشت', 220),
+  payment?.key ?? null, id);
+  const message = 'برداشت پیدا نشد.';
   if (!payment) {
     changed(await update.run(), message);
     return;

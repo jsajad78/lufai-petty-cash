@@ -14,10 +14,11 @@ await rm(mode, { recursive: true, force: true });
 const env = await localRuntime(mode);
 
 const password = 'smoke-test-pass-1234';
-const ownerEmail = 'owner@smoke.invalid';
+const passwords = { admin: 'zaradmin', bagherzade: 'zbagherzade', yousefi: 'zyousefi' };
+const ownerEmail = 'admin@zaryaal.app';
+const custodianEmail = 'yousefi@zaryaal.app';
+const accountantEmail = 'bagherzade@zaryaal.app';
 env.ZARYAAL_OWNER_EMAIL = ownerEmail;
-const custodianEmail = 'custodian@smoke.invalid';
-const accountantEmail = 'accountant@smoke.invalid';
 const persian = new Intl.DateTimeFormat('en-u-ca-persian', {
   year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Tehran',
 });
@@ -57,25 +58,25 @@ function client(actor, address) {
 
 const json = async response => ({ status: response.status, body: await response.json().catch(() => null) });
 const pdf = text => new File([Buffer.from('%PDF-1.4\n' + text + '\n%%EOF')], 'doc.pdf', { type: 'application/pdf' });
-const register = (client, email, name, role) => client('POST', '/api/auth/register', { email, name, role, password, confirm: password });
-const login = (client, email) => client('POST', '/api/auth/login', { email, password });
+const signIn = (client, identifier) => client('POST', '/api/auth/login', { identifier, password: passwords[identifier] });
 
 try {
-  const owner = client('smoke-owner', ownerEmail);
-  const context = await json(await owner('GET', '/api/auth/context'));
-  check(context.status === 200 && context.body.hasAccount === false, 'حساب تازه هنوز اعتبارنامه ندارد');
+  const provision = await worker.fetch(new Request('http://localhost/'), env);
+  check(provision.ok, 'صفحهٔ اول سه حساب ثابت را می‌سازد');
 
-  const unlisted = client('smoke-unlisted', 'unlisted@smoke.invalid');
-  const unlistedRegistration = await json(await register(unlisted, 'unlisted@smoke.invalid', 'همکار آزمایشی', 'accountant'));
-  check(unlistedRegistration.body.status === 'pending', 'اولین ثبت‌نام بدون ایمیل تعیین‌شده دسترسی مالک نمی‌گیرد');
-  check((await unlisted('GET', '/api/state')).status === 401, 'ثبت‌نام در انتظار تأیید به داده‌های شرکت دسترسی نمی‌دهد');
+  const guest = client();
+  const context = await json(await guest('GET', '/api/auth/context'));
+  check(context.status === 200 && context.body.usernameOnly === true, 'فرم ورود با نام کاربری باز می‌شود');
+  check((await guest('GET', '/api/state')).status === 401, 'بدون ورود به داده‌های تنخواه دسترسی نیست');
 
-  const firstOwner = await json(await register(owner, ownerEmail, 'مالک آزمایشی', 'accountant'));
-  check(firstOwner.status === 200 && firstOwner.body.status === 'signed-in', 'اولین ثبت‌نام به‌عنوان مالک وارد می‌شود');
+  const owner = client();
+  check((await json(await owner('POST', '/api/auth/login', { identifier: 'admin', password: 'wrong' }))).status === 400,
+    'رمز نادرست رد می‌شود');
+  check((await json(await signIn(owner, 'admin'))).body.status === 'signed-in', 'مدیر با admin/zaradmin وارد می‌شود');
 
   let state = await json(await owner('GET', '/api/state'));
-  check(state.status === 200 && state.body.user.role === 'owner', 'اولین کاربر نقش مالک می‌گیرد');
-  check(state.body.target === ownerEmail && state.body.config.ceiling === 0, 'مالک بدون تنخواه‌دار روی حساب خودش شروع می‌کند');
+  check(state.status === 200 && state.body.user.role === 'owner', 'حساب admin نقش مدیر دارد');
+  check(state.body.target === custodianEmail && state.body.config.ceiling === 0, 'مدیر روی تنخواه یوسفی شروع می‌کند');
 
   const chart = await json(await owner('POST', '/api/catalog', [
     { level: 'general', code: '10', name: 'دارایی‌ها', parent: '' },
@@ -102,13 +103,9 @@ try {
   const categoryId = state.body.categories.find(entry => entry.name === 'ملزومات')?.id;
   check(Boolean(categoryId), 'دسته هزینه در حالت برنامه دیده می‌شود');
 
-  const custodian = client('smoke-custodian', custodianEmail);
-  const pending = await json(await register(custodian, custodianEmail, 'تنخواه‌دار آزمایشی', 'custodian'));
-  check(pending.status === 200 && pending.body.status === 'pending', 'ثبت‌نام تنخواه‌دار تا تأیید مالک در انتظار می‌ماند');
-  const approvedMember = await json(await owner('POST', '/api/member/approve', { email: custodianEmail, role: 'custodian' }));
-  check(approvedMember.status === 200, 'مالک دسترسی تنخواه‌دار را فعال می‌کند');
-  const custodianLogin = await json(await login(custodian, custodianEmail));
-  check(custodianLogin.status === 200 && custodianLogin.body.status === 'signed-in', 'تنخواه‌دار با رمز خودش وارد می‌شود');
+  const custodian = client();
+  const custodianLogin = await json(await signIn(custodian, 'yousefi'));
+  check(custodianLogin.status === 200 && custodianLogin.body.status === 'signed-in', 'تنخواه‌دار با yousefi/zyousefi وارد می‌شود');
 
   let custodianState = await json(await custodian('GET', '/api/state'));
   check(custodianState.status === 200 && custodianState.body.target === custodianEmail, 'تنخواه‌دار روی تنخواه خودش قرار می‌گیرد');
@@ -183,12 +180,9 @@ try {
   const earlyXls = await owner('GET', '/api/cover/' + firstCover.body.id + '/xls');
   check(earlyXls.status === 409, 'خروجی سپیدار قبل از تأیید ساخته نمی‌شود');
 
-  const accountant = client('smoke-accountant', accountantEmail);
-  const pendingAccountant = await json(await register(accountant, accountantEmail, 'حسابدار آزمایشی', 'accountant'));
-  check(pendingAccountant.body.status === 'pending', 'حسابدار دوم بدون تأیید مالک وارد نمی‌شود');
-  await owner('POST', '/api/member/approve', { email: accountantEmail, role: 'accountant' });
-  const accountantLogin = await json(await login(accountant, accountantEmail));
-  check(accountantLogin.body.status === 'signed-in', 'حسابدار تأییدشده وارد می‌شود');
+  const accountant = client();
+  const accountantLogin = await json(await signIn(accountant, 'bagherzade'));
+  check(accountantLogin.status === 200 && accountantLogin.body.status === 'signed-in', 'حسابدار با bagherzade/zbagherzade وارد می‌شود');
 
   const accountantState = await json(await accountant('GET', '/api/state'));
   check(accountantState.status === 200 && accountantState.body.target === custodianEmail,
@@ -199,7 +193,7 @@ try {
   const expenseSeq = beforeReview.body.snapshot.items[0].seq;
   const proposal = beforeReview.body.posting;
   check(proposal.lines.length === 2 && proposal.lines[0].code === '7010' &&
-    proposal.lines[0].debit === 3000000 && proposal.lines[1].credit === 3000000 &&
+    proposal.lines[0].debit === 300000 && proposal.lines[1].credit === 300000 &&
     proposal.lines[1].code === '1010' && proposal.lines[1].detail === '1010001',
     'روکش تحویل‌شده بلافاصله سند پیشنهادی متوازن به ریال دارد');
   check(proposal.issues.some(issue => issue.includes('مرکز هزینه')) && beforeReview.body.voucher_no == null,
@@ -320,7 +314,7 @@ try {
   const autoId = auto.body.closed?.[0]?.id;
   check(auto.status === 200 && Boolean(autoId), 'رسیدن به حد مانده روکش خودکار می‌سازد');
   const automaticCover = await json(await accountant('GET', '/api/cover/' + autoId));
-  check(automaticCover.body.status === 'submitted' && automaticCover.body.posting.lines[0].debit === 250000,
+  check(automaticCover.body.status === 'submitted' && automaticCover.body.posting.lines[0].debit === 25000,
     'روکش خودکار هم بلافاصله سند پیشنهادی دارد');
 
   env.ZARYAAL_LEDGER_PETTY_DETAILS = JSON.stringify(['001002', '1010001', 'not-in-chart']);
@@ -334,83 +328,25 @@ try {
   const duplicateLink = await json(await owner('POST', '/api/detail', { fund: ownerEmail, code: '001002', ledger: true }));
   check(linked.status === 200 && duplicateLink.status === 409, 'تفصیلی دفاتر به تنخواه وصل می‌شود و اتصال تکراری رد می‌شود');
 
-  const pilotPasswords = { 'mr.bagherzade': 'pilot-example-accountant', 'mr.jafari': 'pilot-example-custodian' };
-  const signInPilot = (client, identifier) => client('POST', '/api/auth/login', { identifier, password: pilotPasswords[identifier] });
-  const guest = client();
-  check((await guest('GET', '/api/auth/context')).status === 401, 'در حالت خصوصی فرم عمومی ورود فعال نیست');
-  env.ZARYAAL_USERNAME_LOGIN = 'enabled';
-  env.ZARYAAL_PILOT_BOOTSTRAP = JSON.stringify(pilotPasswords);
-  const welcome = await worker.fetch(new Request('http://localhost/'), env);
-  delete env.ZARYAAL_PILOT_BOOTSTRAP;
-  check(welcome.ok && (await json(await guest('GET', '/api/auth/context'))).body.usernameOnly,
-    'فرم ورود عمومی بدون نشست ChatGPT باز می‌شود');
   for (const route of ['/api/state', '/api/catalog', '/api/admin/records?section=members', '/api/file/' + paymentKey,
     '/api/cover/' + firstCover.body.id + '/xls']) {
-    check((await guest('GET', route)).status === 401, 'اطلاعات مالی بدون نشست در دسترس نیستند: ' + route.split('/').slice(0, 3).join('/'));
+    check((await client()('GET', route)).status === 401,
+      'اطلاعات مالی بدون نشست در دسترس نیستند: ' + route.split('/').slice(0, 3).join('/'));
   }
   const loginContext = await json(await owner('GET', '/api/auth/context'));
-  check(loginContext.body.isManager && loginContext.body.name === 'سجاد' && loginContext.body.allowUsername && !loginContext.body.usernameOnly,
-    'فرم ورود سجاد ایمیل فعلی یا نام کاربری تست را می‌پذیرد');
-  const sameBrowser = client('smoke-owner', ownerEmail);
-  check((await json(await signInPilot(sameBrowser, 'mr.bagherzade'))).body.status === 'signed-in' &&
-    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'accountant' &&
-    (await sameBrowser('GET', '/api/admin/records?section=members')).status === 403,
-    'با همان نشست ChatGPT سجاد، ورود با نام کاربری فقط نقش حسابدار را می‌دهد');
-  await sameBrowser('POST', '/api/auth/logout', {});
-  check((await sameBrowser('GET', '/api/state')).status === 401, 'خروج اپ نشست تست را می‌بندد');
-  check((await json(await signInPilot(sameBrowser, 'mr.jafari'))).body.status === 'signed-in' &&
-    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'custodian',
-    'در همان مرورگر ورود با نام کاربری تنخواه‌دار هم کار می‌کند');
-  await sameBrowser('POST', '/api/auth/logout', {});
-  check((await json(await sameBrowser('POST', '/api/auth/login', { identifier: ownerEmail, password }))).body.status === 'signed-in' &&
-    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'owner',
-    'ایمیل تأییدشده و رمز سجاد در همان فرم نشست مدیر می‌سازد');
-  const newSiteUser = client('smoke-fresh-member', 'fresh-member@smoke.invalid');
-  check((await json(await register(newSiteUser, ownerEmail, 'ثبت‌نام آزمایشی', 'custodian'))).status === 403 &&
-    (await json(await register(newSiteUser, 'fresh-member@smoke.invalid', 'ثبت‌نام آزمایشی', 'custodian'))).body.status === 'pending',
-    'فیلد قابل ویرایش ایمیل فقط پس از تطبیق با هویت ChatGPT درخواست ثبت‌نام می‌سازد');
-  const accountTest = client();
-  const ownPilotLogin = await json(await signInPilot(accountTest, 'mr.bagherzade'));
-  const actingAccountant = await json(await accountTest('GET', '/api/state'));
-  check(ownPilotLogin.body.status === 'signed-in' && actingAccountant.body.user.role === 'accountant' &&
-    actingAccountant.body.user.name === 'باقرزاده', 'باقرزاده با نام کاربری خودش و نشست مستقل حسابدار وارد می‌شود');
+  check(loginContext.body.usernameOnly === true && loginContext.body.isManager === true,
+    'مدیر در فرم ورود حالت نام کاربری می‌بیند');
+  const accountTest = accountant;
   check((await accountTest('POST', '/api/member', {
     email: 'blocked@smoke.invalid', name: 'نمونه', role: 'custodian',
-  })).status === 403, 'حسابدار تست نمی‌تواند برای کاربران دسترسی بسازد');
-  const custodianTest = client();
-  const limitedPilot = await json(await signInPilot(custodianTest, 'mr.jafari'));
-  const pilotState = await json(await custodianTest('GET', '/api/state'));
-  check(limitedPilot.body.status === 'signed-in' && pilotState.body.user.role === 'custodian' && pilotState.body.user.name === 'جعفری',
-    'جعفری با نام کاربری خودش و نشست مستقل تنخواه‌دار وارد می‌شود');
-  check((await custodianTest('GET', '/api/catalog')).status === 403, 'تنخواه‌دار تست به کدینگ مالی دسترسی ندارد');
-  for (const route of ['settings', 'catalog', 'catalog/account', 'category', 'centers', 'detail', 'expense', 'cover']) {
+  })).status === 403, 'حسابدار نمی‌تواند برای کاربران دسترسی بسازد');
+  for (const route of ['settings', 'catalog', 'catalog/account', 'category', 'centers', 'detail', 'expense', 'cover', 'withdrawal']) {
     check((await accountTest('POST', '/api/' + route, {})).status === 403,
       'حسابدار اجازه عملیات مدیریتی یا ثبت تنخواه‌دار را ندارد: ' + route);
   }
-  const pilotFund = pilotState.body.target;
-  check((await accountTest('POST', '/api/charge', { id: randomUUID(), date: today, fund: pilotFund, amount: 100000,
-    method: 'cash', reference: 'pilot-charge' })).status === 200, 'باقرزاده تنخواه جعفری را شارژ می‌کند');
-  check((await addExpense(10000, 'bad-center', firstCenter.id, categoryId, custodianTest, pilotFund)).status === 403,
-    'جعفری نمی‌تواند مرکز هزینه انتخاب کند');
-  await owner('POST', '/api/settings', { auto_cover_balance: 0 });
-  await owner('POST', '/api/detail', { fund: pilotFund, code: '1010001' });
-  const pilotExpense = await addExpense(10000, 'pilot-purchase', undefined, categoryId, custodianTest, pilotFund);
-  const pilotCover = await json(await custodianTest('POST', '/api/cover', { id: randomUUID(), expenses: [pilotExpense.body.id] }));
-  check(pilotCover.status === 200, 'جعفری هزینه و روکش خودش را ثبت می‌کند');
-  const pilotDraft = (await json(await accountTest('GET', '/api/cover/' + pilotCover.body.id))).body;
-  const pilotSeq = pilotDraft.snapshot.items[0].seq;
-  const pilotXls = '/api/cover/' + pilotCover.body.id + '/xls';
-  check(pilotDraft.posting.lines.length === 2 && (await accountTest('GET', pilotXls)).status === 409,
-    'باقرزاده پیش‌نویس روکش جعفری را پیش از ثبت می‌بیند');
-  const postedPilot = await json(await accountTest('POST', '/api/review', {
-    id: pilotCover.body.id, number: 69, date: today, action: 'approved', cost_centers: { [pilotSeq]: firstCenter.id },
-    sepidar: { rows: { [pilotSeq]: { code: '7011', detail: '001002' } } },
-  }));
-  const pilotBytes = Buffer.from(await (await accountTest('GET', pilotXls)).arrayBuffer());
-  check(postedPilot.body.xls_url === pilotXls && pilotBytes.subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1' &&
-    (await custodianTest('GET', pilotXls)).status === 403, 'باقرزاده سند ویرایش‌شده را ثبت و XLS سپیدار را دریافت می‌کند');
-  await custodianTest('POST', '/api/auth/logout', {});
-  check((await custodianTest('GET', '/api/state')).status === 401, 'خروج از حساب تست نشست آن را می‌بندد');
+  const accountantCatalog = await json(await accountTest('GET', '/api/catalog'));
+  check(accountantCatalog.status === 200 && Array.isArray(accountantCatalog.body),
+    'حسابدار کدینگ سپیدار را برای سند می‌خواند');
 
   const adminRoute = '/api/admin/records';
   const admin = (section, operation, id, fields = {}) =>
@@ -476,19 +412,16 @@ try {
     (await custodian('GET','/api/state')).status === 401, 'حذف کاربر دارای سابقه، ورود و نشست او را قطع می‌کند');
   check((await admin('members','delete',ownerEmail,{confirm:true})).status === 403,
     'حساب مالک در برابر حذف از پنل محافظت می‌شود');
-  check((await admin('members','delete','pilot-custodian@accounts.zaryaal.invalid',{confirm:true})).body.outcome === 'disabled',
-    'تنخواه‌دار تست دارای گردش غیرفعال می‌شود و سابقه باقی می‌ماند');
 
   for (const section of ['expenses','charges','covers','withdrawals','attachments','members','requests','categories','centers','accounts','details']) {
     const data = await json(await owner('GET', adminRoute + '?section=' + section + '&q=تستمجازی'));
     if (data.status !== 200 || !Array.isArray(data.body.items)) throw new Error('Admin section failed: ' + section);
   }
   check(true, 'هر بخش از پنل مدیر فهرست مستقل و قابل جست‌وجو دارد');
-  const pilotAccount = 'pilot-accountant@accounts.zaryaal.invalid';
-  check((await admin('members','edit',pilotAccount,{name:'حسابدار تست ویرایش‌شده',role:'accountant',active:false})).status === 200 &&
-    (await accountTest('GET','/api/state')).status === 401, 'مدیر می‌تواند کاربر را ویرایش و غیرفعال کند');
-  const disableLogin = await json(await signInPilot(accountTest, 'mr.bagherzade'));
-  check(disableLogin.status === 403, 'حساب تست غیرفعال نمی‌تواند دوباره وارد شود');
+  check((await admin('members','edit',accountantEmail,{name:'باقرزاده',role:'accountant',active:false})).status === 200 &&
+    (await accountTest('GET','/api/state')).status === 401, 'مدیر می‌تواند حساب ثابت را ویرایش و غیرفعال کند');
+  const disableLogin = await json(await signIn(client(), 'bagherzade'));
+  check(disableLogin.status === 403, 'حساب غیرفعال نمی‌تواند دوباره وارد شود');
   check((await admin('details','delete',custodianEmail,{confirm:true})).status === 200, 'مدیر می‌تواند اتصال تفصیلی را حذف کند');
 
   console.log('\n' + passed + ' بررسی با موفقیت انجام شد.');

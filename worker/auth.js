@@ -1,21 +1,24 @@
-import { ClientError, clean, email, now, stmt } from './common.js';
+import { ClientError, clean, email, now, rows, stmt } from './common.js';
 
 const encoder = new TextEncoder();
 const sessionAge = 12 * 60 * 60;
 const attemptsWindow = 10 * 60;
 const attemptsLimit = 6;
 
-const pilotLogins = Object.fromEntries([
-  ['mr.bagherzade', 'accountant', 'باقرزاده'],
-  ['mr.jafari', 'custodian', 'جعفری'],
-].map(([username, role, name]) => [username, {
-  address: 'pilot-' + role + '@accounts.zaryaal.invalid', actor: 'zaryaal-pilot:' + role, role, name,
+// Three fixed staff accounts. Sign-in is by username, not by ChatGPT email.
+const fixedLogins = Object.fromEntries([
+  ['admin', 'zaradmin', 'owner', 'مدیر زریال'],
+  ['bagherzade', 'zbagherzade', 'accountant', 'باقرزاده'],
+  ['yousefi', 'zyousefi', 'custodian', 'یوسفی'],
+].map(([username, password, role, name]) => [username, {
+  username, password, role, name, address: username + '@zaryaal.app', actor: 'zaryaal-account:' + username,
 }]));
-const pilotNames = new Map(Object.entries(pilotLogins).map(([username, pilot]) => [pilot.address, username]));
-export const usernameFor = address => pilotNames.get(address);
 
-function availablePilots(env) {
-  return env.ZARYAAL_USERNAME_LOGIN === 'enabled' ? Object.values(pilotLogins) : [];
+export const usernameFor = address =>
+  Object.values(fixedLogins).find(account => account.address === address)?.username;
+
+function availablePilots() {
+  return Object.values(fixedLogins);
 }
 
 const principal = `(c.email,c.actor_id) IN (SELECT json_extract(value,'$.address'),json_extract(value,'$.actor') FROM json_each(?))`;
@@ -46,34 +49,36 @@ async function hashPassword(pepper, password, salt) {
   return hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, derived)));
 }
 
-export async function provisionPilotUsers(env) {
-  if (!env.ZARYAAL_PILOT_BOOTSTRAP || !env.ZARYAAL_OWNER_EMAIL) return;
+export async function provisionFixedUsers(env) {
+  if (!env.DB || !env.AUTH_PEPPER) return;
   const db = env.DB;
-  const ownerEmail = env.ZARYAAL_OWNER_EMAIL.trim().toLowerCase();
-  const owner = await stmt(db, "SELECT email FROM members WHERE email=? AND role='owner' AND active=1 AND actor_id IS NOT NULL", ownerEmail).first();
-  if (!owner) return;
-  const passwords = JSON.parse(env.ZARYAAL_PILOT_BOOTSTRAP);
-  const credentials = await Promise.all(Object.entries(pilotLogins).map(async ([name, pilot]) => {
-    const password = passwordText(passwords[name], 12);
-    const existing = await stmt(db, 'SELECT * FROM app_credentials WHERE email=? AND actor_id=?', pilot.address, pilot.actor).first();
-    if (existing && equal(existing.password_hash, await hashPassword(env.AUTH_PEPPER, password, existing.salt))) return [];
+  const accounts = availablePilots();
+  const addresses = JSON.stringify(accounts.map(account => account.address));
+  const saved = await rows(stmt(db, `SELECT email FROM app_credentials
+    WHERE email IN (SELECT value FROM json_each(?))`, addresses));
+  const known = new Set(saved.map(row => row.email));
+  const missing = accounts.filter(account => !known.has(account.address));
+  if (!missing.length) return;
+  // The fixed manager replaces any earlier owner account without deleting its history.
+  const writes = [stmt(db, `UPDATE members SET role='accountant'
+    WHERE role='owner' AND email NOT IN (SELECT value FROM json_each(?))`, addresses)];
+  for (const account of missing) {
     const salt = random(16);
-    const hash = await hashPassword(env.AUTH_PEPPER, password, salt);
-    return [
+    const hash = await hashPassword(env.AUTH_PEPPER, account.password, salt);
+    writes.push(
       stmt(db, 'INSERT OR IGNORE INTO members(email,name,actor_id,role) VALUES(?,?,?,?)',
-        pilot.address, pilot.name, pilot.actor, pilot.role),
-      stmt(db, 'UPDATE members SET name=? WHERE email=? AND actor_id=? AND role=?', pilot.name, pilot.address, pilot.actor, pilot.role),
-      stmt(db, 'DELETE FROM app_sessions WHERE email=?', pilot.address),
+        account.address, account.name, account.actor, account.role),
+      stmt(db, 'UPDATE members SET name=?,actor_id=?,role=?,active=1 WHERE email=?',
+        account.name, account.actor, account.role, account.address),
       stmt(db, `INSERT INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
-        SELECT email,actor_id,name,role,?,?,? FROM members WHERE email=? AND actor_id=? AND role=?
-        ON CONFLICT(email) DO UPDATE SET name=excluded.name,salt=excluded.salt,password_hash=excluded.password_hash
-        WHERE app_credentials.actor_id=excluded.actor_id`, salt, hash, now(), pilot.address, pilot.actor, pilot.role),
-    ];
-  }));
-  await db.batch([
-    stmt(db, "UPDATE members SET name=? WHERE email=? AND role='owner' AND name<>?", 'سجاد', ownerEmail, 'سجاد'),
-    ...credentials.flat(),
-  ]);
+        SELECT email,actor_id,name,?,?,?,? FROM members WHERE email=? AND actor_id=?
+        ON CONFLICT(email) DO UPDATE SET actor_id=excluded.actor_id,name=excluded.name,role=excluded.role,
+          salt=excluded.salt,password_hash=excluded.password_hash`,
+        account.role === 'owner' ? 'accountant' : account.role, salt, hash, now(), account.address, account.actor),
+      stmt(db, 'DELETE FROM app_sessions WHERE email=?', account.address),
+    );
+  }
+  await db.batch(writes);
 }
 
 export function platform(request) {
@@ -120,7 +125,7 @@ export async function signedInMember(request, env) {
     JOIN app_credentials c ON c.email=s.email JOIN members m ON m.email=c.email
     WHERE s.token_hash=? AND s.expires>? AND m.actor_id=c.actor_id AND m.active=1 AND ${principal}
       AND (m.role=c.role OR (m.role='owner' AND c.role='accountant'))`,
-  await digest(token), time(), identityArgs(person, availablePilots(env))).first();
+  await digest(token), time(), identityArgs(person, availablePilots())).first();
   if (!user) throw new ClientError('نشست شما پایان یافته است. دوباره وارد شوید.', 401);
   return user;
 }
@@ -190,7 +195,7 @@ async function login(request, env, data, person, permitted) {
   const db = env.DB;
   const identifier = clean(data.identifier ?? data.email, 'نام کاربری یا ایمیل', 254).toLowerCase();
   const password = passwordText(data.password, 1);
-  const candidate = Object.hasOwn(pilotLogins, identifier) ? pilotLogins[identifier] : null;
+  const candidate = Object.hasOwn(fixedLogins, identifier) ? fixedLogins[identifier] : null;
   const pilot = permitted.includes(candidate) ? candidate : null;
   const limitKey = (pilot ? null : person?.actor) ?? 'username:' + (pilot?.actor ?? 'unknown') + ':' +
     (request.headers.get('cf-connecting-ip') ?? 'local');
@@ -219,15 +224,16 @@ async function login(request, env, data, person, permitted) {
 export async function authRoute(request, env, path) {
   const db = env.DB;
   const person = platform(request);
-  const permitted = availablePilots(env);
-  if (!person && !permitted.length) throw new ClientError('برای ادامه وارد حساب ChatGPT شوید.', 401);
+  const permitted = availablePilots();
   if (path === '/api/auth/context' && request.method === 'GET') {
-    if (!person) return { hasAccount: true, usernameOnly: true };
-    const account = await stmt(db, 'SELECT role FROM app_credentials WHERE email=? AND actor_id=?', person.address, person.actor).first();
+    if (!person) {
+      const member = await signedInMember(request, env).catch(() => null);
+      return { hasAccount: true, usernameOnly: true, allowUsername: true, accounts: permitted.map(account => account.username),
+        ...(member ? { name: member.name, assignedRole: member.role, isManager: member.role === 'owner' } : {}) };
+    }
     const member = await localMember(db, person);
-    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account),
-      assignedRole: authorizedRole(member), allowUsername: permitted.length > 0,
-      isManager: member?.role === 'owner' || person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase() };
+    return { hasAccount: true, usernameOnly: true, allowUsername: true, assignedRole: authorizedRole(member),
+      name: member?.name ?? '', isManager: member?.role === 'owner' };
   }
   if (request.method !== 'POST') throw new ClientError('روش درخواست مجاز نیست.', 405);
   if (path === '/api/auth/logout') {
@@ -235,7 +241,7 @@ export async function authRoute(request, env, path) {
     if (token) {
       await stmt(db, `DELETE FROM app_sessions WHERE token_hash=? AND EXISTS(
         SELECT 1 FROM app_credentials c WHERE c.email=app_sessions.email AND ${principal})`,
-      await digest(token), identityArgs(person, permitted)).run();
+      await digest(token), identityArgs(person, availablePilots())).run();
     }
     return { status: 'signed-out', cookie: cookie(request, '', 0) };
   }

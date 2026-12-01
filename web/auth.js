@@ -45,9 +45,8 @@ export async function showAuth(api, ready, sessionNotice = '') {
   try {
     context = await api('auth/context');
   } catch (error) {
-    shell('<p class="auth-error" role="alert"></p>' + (error.status === 401
-      ? '<a class="btn auth-primary" href="/signin-with-chatgpt?return_to=%2F" target="_top">ادامه با ChatGPT</a>'
-      : '<button type="button" class="btn auth-primary" id="auth-retry">تلاش دوباره</button>'));
+    shell('<p class="auth-error" role="alert"></p>' +
+      '<button type="button" class="btn auth-primary" id="auth-retry">تلاش دوباره</button>');
     panel.querySelector('.auth-error').textContent = error.message;
     panel.querySelector('#auth-retry')?.addEventListener('click', () => showAuth(api, ready));
     return;
@@ -58,7 +57,7 @@ export async function showAuth(api, ready, sessionNotice = '') {
     const allowsUsername = context.usernameOnly || context.allowUsername;
     const identifierLabel = context.usernameOnly ? 'نام کاربری' : allowsUsername ? 'نام کاربری یا ایمیل' : 'ایمیل';
     const identifier = register ? 'email' : 'identifier';
-    const alternate = context.usernameOnly ? emailSignIn : register && allowsUsername ?
+    const alternate = context.usernameOnly ? '' : register && allowsUsername ?
       '<a class="auth-tab-link" href="#login" data-auth-mode="login">ورود با نام کاربری</a>' :
       !register && !context.hasAccount ? '<a class="auth-tab-link" href="#register" data-auth-mode="register">ثبت‌نام با ایمیل ChatGPT</a>' : '';
     const role = context.isManager ? 'owner' : context.assignedRole;

@@ -28,7 +28,7 @@ function evidenceLinks(item, bundled) {
     const href = bundled ? local : '/api/file/' + file.key;
     const label = index ? (item.invoices.length > 1 ? 'فاکتور ' + money(index) : 'فاکتور') : 'مدرک پرداخت';
     return '<a href="' + e(href) + '">' + label + '</a>';
-  }).join('، ') + (item.invoice_waiver_limit != null ? '<br><small>ثبت فقط با فیش، سقف مجاز ' + money(item.invoice_waiver_limit) + ' تومان</small>' : '');
+  }).join('، ') + (item.invoice_waiver_limit != null ? '<br><small>ثبت فقط با فیش، سقف مجاز ' + money(item.invoice_waiver_limit) + ' ریال</small>' : '');
 }
 
 function attachmentPath(item, file, index) {
@@ -62,9 +62,9 @@ export function coverPage(cover, bundled = false) {
     <section><span>تنخواه‌دار <b>${e(s.custodian)}</b></span><span>تاریخ تحویل <b>${dateText(new Date(cover.created))}</b></span>
     <span>وضعیت <b>${statuses[cover.status]}</b></span>${cover.voucher_no ? '<span>سند سپیدار <b>' + money(cover.voucher_no) + '</b></span>' : ''}</section>
     ${cover.reason ? '<p>دلیل برگشت ' + e(cover.reason) + '</p>' : ''}
-    ${cover.flagged_total ? '<p>مبلغ خطوط قرمز ' + money(cover.flagged_total) + ' تومان · هزینه پذیرفته‌شده ' + money(cover.total - cover.flagged_total) + ' تومان</p>' : ''}
-    ${cover.debt_total ? '<p>بدهی شخصی ' + money(cover.debt_total) + ' تومان · هزینه پذیرفته‌شده ' + money(cover.total - cover.debt_total) + ' تومان</p>' : ''}
-    <div class="table"><table><thead><tr><th>ردیف</th><th>تاریخ</th><th>دسته هزینه</th><th>شرح</th><th>پرداخت و مرجع</th><th>مبلغ (تومان)</th><th>ضمائم</th></tr></thead>
+    ${cover.flagged_total ? '<p>مبلغ خطوط قرمز ' + money(cover.flagged_total) + ' ریال · هزینه پذیرفته‌شده ' + money(cover.total - cover.flagged_total) + ' ریال</p>' : ''}
+    ${cover.debt_total ? '<p>بدهی شخصی ' + money(cover.debt_total) + ' ریال · هزینه پذیرفته‌شده ' + money(cover.total - cover.debt_total) + ' ریال</p>' : ''}
+    <div class="table"><table><thead><tr><th>ردیف</th><th>تاریخ</th><th>دسته هزینه</th><th>شرح</th><th>پرداخت و مرجع</th><th>مبلغ (ریال)</th><th>ضمائم</th></tr></thead>
     <tbody>${items}</tbody><tfoot><tr><td colspan="5">جمع کل</td><td class="num">${money(cover.total)}</td><td>${money(s.items.reduce((n, i) => n + 1 + i.invoices.length, 0))} فایل</td></tr></tfoot></table></div>
     <footer><div class="sign">امضای تنخواه‌دار</div><div class="sign">بررسی حسابدار ${e(cover.reviewer_name || '')}</div><div class="sign">امضای تأییدکننده</div></footer>
     </main></body></html>`;

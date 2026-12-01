@@ -5,7 +5,10 @@ import { localRuntime } from './local-runtime.mjs';
 
 const mode = '.preview';
 const env = await localRuntime(mode);
-env.ZARYAAL_OWNER_EMAIL = 'owner@preview.invalid';
+env.ZARYAAL_OWNER_EMAIL = 'admin@zaryaal.app';
+for (const name of ['ZARYAAL_SHEETS_URL', 'ZARYAAL_SHEETS_TOKEN']) {
+  if (process.env[name]) env[name] = process.env[name];
+}
 
 await import('./build.mjs');
 const { default: worker } = await import('../dist/server/index.js');

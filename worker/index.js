@@ -1,12 +1,13 @@
 import assets from './assets.js';
 import { adminChange, adminList } from './admin.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
-import { authRoute, provisionPilotUsers, signedInMember, usernameFor } from './auth.js';
+import { authRoute, provisionFixedUsers, signedInMember, usernameFor } from './auth.js';
 import { assignCenters, costCenters, reviewCenters, reviewDecisions, allocateCenters } from './company.js';
 import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, manageCatalog, saveCatalog } from './accounts.js';
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
+import { syncSheets } from './sheets.js';
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...headers },
@@ -214,11 +215,10 @@ async function charge(db, user, input) {
   const day = date(input.date);
   const method = clean(input.method, 'روش پرداخت');
   if (!methods.has(method)) throw new ClientError('روش پرداخت را انتخاب کنید.');
-  const reference = clean(input.reference, 'شماره پیگیری یا مرجع', 100);
   const description = clean(input.description, 'توضیحات', 250, false);
   const saved = await stmt(db, `INSERT INTO charges(id,custodian,amount,date,method,reference,description,actor,created)
     SELECT ?,email,?,?,?,?,?,?,? FROM members WHERE email=? AND active=1 ON CONFLICT(id) DO NOTHING`,
-  id, amount, day, method, reference, description, user.email, now(), target).run();
+  id, amount, day, method, id, description, user.email, now(), target).run();
   if (!saved.meta.changes && !await stmt(db, 'SELECT id FROM charges WHERE id=? AND custodian=?', id, target).first()) {
     throw new ClientError('این تنخواه فعال نیست و شارژ جدید نمی‌پذیرد.', 409);
   }
@@ -302,7 +302,7 @@ async function expense(request, db, bucket, user) {
     if (!finance(user)) deny();
     throw new ClientError('مرکز هزینه را هنگام بررسی روکش تعیین کنید.');
   }
-  const reference = clean(digits(form.get('reference')), 'شماره پیگیری پرداخت', 100, method === 'transfer');
+  const reference = '';
   const actor = form.get('mode') === 'custodian' ? false : finance(user);
   const current = await stmt(db, 'SELECT ceiling,receipt_only_limit FROM settings WHERE id=1').first();
   if (!actor && (current.ceiling === 0 || amount >= current.ceiling)) {
@@ -436,7 +436,7 @@ function voucherLines(cover, items, fundAccount, expenseAccounts, centers) {
     const account = expenseAccounts.get(item.seq);
     const center = centers.get(item.seq)?.code ?? item.center_code;
     return {
-      code: account.code, detail: account.detail, debit: item.amount * 10, credit: 0,
+      code: account.code, detail: account.detail, debit: item.amount, credit: 0,
       description: item.description + (center ? ' | مرکز هزینه ' + center : ''),
       reference: item.reference,
     };
@@ -696,7 +696,7 @@ async function api(request, env, url) {
       id: uuid(form.get('id')),
       amount: integer(form.get('amount'), 'مبلغ برداشت'),
       day: date(form.get('date')),
-      reference: clean(digits(form.get('reference')), 'شماره پیگیری برداشت', 100),
+      reference: '',
       description: clean(form.get('description'), 'شرح برداشت', 220),
     };
     const payment = await describeFile(form.get('payment'), 'فیش برداشت');
@@ -764,13 +764,19 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) {
-      try { return await api(request, env, url); } catch (error) { return fail(error); }
+      try {
+        const response = await api(request, env, url);
+        if (request.method === 'POST' && response.ok && url.pathname !== '/api/auth/logout') {
+          await syncSheets(env).catch(error => console.error('Sheets sync:', error.message));
+        }
+        return response;
+      } catch (error) { return fail(error); }
     }
     const asset = assets[url.pathname];
     if (!asset || request.method !== 'GET') return new Response('پیدا نشد', { status: 404 });
     if (url.pathname === '/') {
-      if (env.DB && env.ZARYAAL_PILOT_BOOTSTRAP) {
-        await provisionPilotUsers(env).catch(error => console.error('Pilot setup:', error.name));
+      if (env.DB) {
+        await provisionFixedUsers(env).catch(error => console.error('Account setup:', error.name));
       }
       return html(asset.body);
     }

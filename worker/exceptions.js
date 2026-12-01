@@ -1,4 +1,4 @@
-import { ClientError, clean, digits, missing, now, rows, stmt, uuid } from './common.js';
+import { ClientError, missing, now, rows, stmt, uuid } from './common.js';
 
 export async function exceptions(db, target) {
   const [flagged, withdrawals] = await db.batch([
@@ -16,7 +16,7 @@ export async function exceptions(db, target) {
 }
 
 export async function saveWithdrawal(db, bucket, target, input, payment) {
-  const { id, amount, day, reference, description } = input;
+  const { id, amount, day, description } = input;
   const duplicate = await stmt(db, 'SELECT custodian FROM personal_withdrawals WHERE id=?', id).first();
   if (duplicate?.custodian === target) return;
   if (duplicate) missing();
@@ -28,7 +28,7 @@ export async function saveWithdrawal(db, bucket, target, input, payment) {
       payment.key, target, payment.name, payment.type, payment.bytes, payment.sha, id),
       stmt(db, `INSERT INTO personal_withdrawals(id,custodian,amount,date,reference,description,payment,created)
         SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM attachments WHERE key=?)`,
-      id, target, amount, day, reference, description, payment.key, now(), payment.key),
+      id, target, amount, day, id, description, payment.key, now(), payment.key),
     ]);
     if (!result[1].meta.changes) {
       await bucket.delete(payment.key).catch(() => {});
@@ -45,7 +45,7 @@ export async function saveWithdrawal(db, bucket, target, input, payment) {
 
 export async function confirmReturn(db, target, user, input) {
   const id = uuid(input.id);
-  const ref = clean(digits(input.reference), 'شماره پیگیری وجه برگشتی', 100);
+  const ref = 'return:' + id;
   const result = await stmt(db, `UPDATE personal_withdrawals SET returned_at=?,returned_by=?,returned_reference=?
     WHERE id=? AND custodian=? AND returned_at IS NULL`, now(), user.email, ref, id, target).run();
   if (result.meta.changes) return;
