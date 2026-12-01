@@ -1,5 +1,6 @@
 import { ClientError, clean, code, date, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
 import { manageCatalog } from './accounts.js';
+import { usernameFor } from './auth.js';
 
 const funds = 'JOIN members m ON m.email=r.custodian';
 const roster = {
@@ -43,6 +44,7 @@ export async function adminList(db, user, params) {
       row.invoice_files = parse(row.invoice_files);
     }
   }
+  if (section === 'members') for (const row of items) row.username = usernameFor(row.id);
   return { items, more: data.length > 50 };
 }
 

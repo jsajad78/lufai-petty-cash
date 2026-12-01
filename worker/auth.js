@@ -6,21 +6,20 @@ const attemptsWindow = 10 * 60;
 const attemptsLimit = 6;
 
 const pilotLogins = Object.fromEntries([
-  ['pilot-accountant', 'accountant', 'حسابدار تست'],
-  ['pilot-custodian', 'custodian', 'تنخواه‌دار تست'],
+  ['mr.bagherzade', 'accountant', 'باقرزاده'],
+  ['mr.jafari', 'custodian', 'جعفری'],
 ].map(([username, role, name]) => [username, {
-  address: username + '@accounts.zaryaal.invalid', actor: 'zaryaal-pilot:' + role, role, name,
+  address: 'pilot-' + role + '@accounts.zaryaal.invalid', actor: 'zaryaal-pilot:' + role, role, name,
 }]));
+const pilotNames = new Map(Object.entries(pilotLogins).map(([username, pilot]) => [pilot.address, username]));
+export const usernameFor = address => pilotNames.get(address);
 
-const principal = `(
-  (c.email=? AND c.actor_id=?) OR
-  (EXISTS(SELECT 1 FROM members o WHERE o.email=? AND o.actor_id=? AND o.role='owner' AND o.active=1)
-    AND (c.email,c.actor_id) IN (
-      ('pilot-accountant@accounts.zaryaal.invalid','zaryaal-pilot:accountant'),
-      ('pilot-custodian@accounts.zaryaal.invalid','zaryaal-pilot:custodian')
-    ))
-)`;
-const identityArgs = person => [person.address, person.actor, person.address, person.actor];
+function availablePilots(env, person) {
+  return !person && env.ZARYAAL_USERNAME_LOGIN === 'enabled' ? Object.values(pilotLogins) : [];
+}
+
+const principal = `(c.email,c.actor_id) IN (SELECT json_extract(value,'$.address'),json_extract(value,'$.actor') FROM json_each(?))`;
+const identityArgs = (person, pilots) => JSON.stringify([...(person ? [person] : []), ...pilots]);
 
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 const unhex = value => Uint8Array.from(value.match(/../g), part => parseInt(part, 16));
@@ -55,17 +54,20 @@ export async function provisionPilotUsers(env) {
   if (!owner) return;
   const passwords = JSON.parse(env.ZARYAAL_PILOT_BOOTSTRAP);
   const credentials = await Promise.all(Object.entries(pilotLogins).map(async ([name, pilot]) => {
-    const existing = await stmt(db, 'SELECT email FROM app_credentials WHERE email=? AND actor_id=?', pilot.address, pilot.actor).first();
-    if (existing) return [];
     const password = passwordText(passwords[name], 12);
+    const existing = await stmt(db, 'SELECT * FROM app_credentials WHERE email=? AND actor_id=?', pilot.address, pilot.actor).first();
+    if (existing && equal(existing.password_hash, await hashPassword(env.AUTH_PEPPER, password, existing.salt))) return [];
     const salt = random(16);
     const hash = await hashPassword(env.AUTH_PEPPER, password, salt);
     return [
       stmt(db, 'INSERT OR IGNORE INTO members(email,name,actor_id,role) VALUES(?,?,?,?)',
         pilot.address, pilot.name, pilot.actor, pilot.role),
-      stmt(db, `INSERT OR IGNORE INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
-        SELECT email,actor_id,name,role,?,?,? FROM members WHERE email=? AND actor_id=? AND role=?`,
-        salt, hash, now(), pilot.address, pilot.actor, pilot.role),
+      stmt(db, 'UPDATE members SET name=? WHERE email=? AND actor_id=? AND role=?', pilot.name, pilot.address, pilot.actor, pilot.role),
+      stmt(db, 'DELETE FROM app_sessions WHERE email=?', pilot.address),
+      stmt(db, `INSERT INTO app_credentials(email,actor_id,name,role,salt,password_hash,created)
+        SELECT email,actor_id,name,role,?,?,? FROM members WHERE email=? AND actor_id=? AND role=?
+        ON CONFLICT(email) DO UPDATE SET name=excluded.name,salt=excluded.salt,password_hash=excluded.password_hash
+        WHERE app_credentials.actor_id=excluded.actor_id`, salt, hash, now(), pilot.address, pilot.actor, pilot.role),
     ];
   }));
   await db.batch([
@@ -74,11 +76,10 @@ export async function provisionPilotUsers(env) {
   ]);
 }
 
-function platform(request) {
+export function platform(request) {
   const actor = request.headers.get('oai-authenticated-user-id');
   const address = request.headers.get('oai-authenticated-user-email')?.trim().toLowerCase();
-  if (!actor || !address) throw new ClientError('برای ادامه وارد حساب ChatGPT شوید.', 401);
-  return { actor, address };
+  return actor && address ? { actor, address } : null;
 }
 
 function cookieName(request) {
@@ -110,7 +111,8 @@ async function localMember(db, person) {
   return stmt(db, 'SELECT * FROM members WHERE email=? AND active=1 AND (actor_id=? OR actor_id IS NULL)', person.address, person.actor).first();
 }
 
-export async function signedInMember(request, db) {
+export async function signedInMember(request, env) {
+  const db = env.DB;
   const person = platform(request);
   const token = sessionToken(request);
   if (!token) throw new ClientError('وارد حساب تنخواه لوفای شوید.', 401);
@@ -118,7 +120,7 @@ export async function signedInMember(request, db) {
     JOIN app_credentials c ON c.email=s.email JOIN members m ON m.email=c.email
     WHERE s.token_hash=? AND s.expires>? AND m.actor_id=c.actor_id AND m.active=1 AND ${principal}
       AND (m.role=c.role OR (m.role='owner' AND c.role='accountant'))`,
-  await digest(token), time(), ...identityArgs(person)).first();
+  await digest(token), time(), identityArgs(person, availablePilots(env, person))).first();
   if (!user) throw new ClientError('نشست شما پایان یافته است. دوباره وارد شوید.', 401);
   return user;
 }
@@ -151,14 +153,11 @@ async function register(request, env, data, person) {
   const address = email(data.email);
   if (address !== person.address) throw new ClientError('ایمیل ثبت‌نام باید همان ایمیل حساب ChatGPT باشد.', 403);
   const name = clean(data.name, 'نام و نام خانوادگی', 100);
-  const { role } = data;
-  if (!['accountant', 'custodian'].includes(role)) throw new ClientError('نقش خود را انتخاب کنید.');
   const password = passwordText(data.password, 12);
   if (password !== data.confirm) throw new ClientError('تکرار رمز با رمز عبور یکسان نیست.');
   const member = await localMember(db, person);
-  if (member && authorizedRole(member) !== role) {
-    throw new ClientError('نقش انتخابی با نقش تعیین‌شده برای این حساب سازگار نیست.');
-  }
+  const isOwner = person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase();
+  const role = isOwner ? 'accountant' : authorizedRole(member) ?? 'custodian';
   const existing = await stmt(db, 'SELECT email FROM app_credentials WHERE actor_id=? OR email=?', person.actor, address).first();
   if (existing) throw new ClientError('این حساب قبلاً ثبت‌نام کرده است. از صفحه ورود استفاده کنید.', 409);
 
@@ -187,28 +186,30 @@ async function authorizeMember(request, env, person, name, role) {
   return openSession(request, db, person, role);
 }
 
-async function login(request, env, data, person) {
+async function login(request, env, data, person, permitted) {
   const db = env.DB;
   const identifier = clean(data.identifier ?? data.email, 'نام کاربری یا ایمیل', 254).toLowerCase();
   const password = passwordText(data.password, 1);
+  const candidate = Object.hasOwn(pilotLogins, identifier) ? pilotLogins[identifier] : null;
+  const pilot = permitted.includes(candidate) ? candidate : null;
+  const limitKey = person?.actor ?? 'username:' + (pilot?.actor ?? 'unknown') + ':' +
+    (request.headers.get('cf-connecting-ip') ?? 'local');
   const clock = time();
   const limit = await stmt(db, `INSERT INTO app_signin_attempts(actor_id,expires,attempts) VALUES(?,?,1)
     ON CONFLICT(actor_id) DO UPDATE SET
       attempts=CASE WHEN expires<=? THEN 1 ELSE attempts+1 END,
       expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END
     WHERE expires<=? OR attempts<?
-    RETURNING attempts`, person.actor, clock + attemptsWindow, clock, clock, clock, attemptsLimit).first();
+    RETURNING attempts`, limitKey, clock + attemptsWindow, clock, clock, clock, attemptsLimit).first();
   if (!limit) throw new ClientError('تعداد تلاش‌ها زیاد بود. ده دقیقه دیگر امتحان کنید.', 429);
 
-  const candidate = Object.hasOwn(pilotLogins, identifier) ? pilotLogins[identifier] : null;
-  const pilot = candidate && (await localMember(db, person))?.role === 'owner' ? candidate : null;
-  const address = pilot?.address ?? (identifier === person.address ? person.address : '');
-  const actor = pilot?.actor ?? person.actor;
+  const address = pilot?.address ?? (identifier === person?.address ? person.address : '');
+  const actor = pilot?.actor ?? person?.actor ?? '';
   const account = await stmt(db, 'SELECT * FROM app_credentials WHERE email=? AND actor_id=?', address, actor).first();
   const attempt = await hashPassword(env.AUTH_PEPPER, password, account?.salt ?? '00000000000000000000000000000000');
   if (!account || !equal(attempt, account.password_hash)) throw new ClientError('مشخصات ورود درست نیست.', 400);
 
-  await stmt(db, 'DELETE FROM app_signin_attempts WHERE actor_id=?', person.actor).run();
+  await stmt(db, 'DELETE FROM app_signin_attempts WHERE actor_id=?', limitKey).run();
   const membership = await stmt(db, 'SELECT active FROM members WHERE email=?', address).first();
   if (membership?.active === 0) throw new ClientError('دسترسی این حساب غیرفعال است.', 403);
   if (pilot) return openSession(request, db, pilot, account.role);
@@ -218,12 +219,13 @@ async function login(request, env, data, person) {
 export async function authRoute(request, env, path) {
   const db = env.DB;
   const person = platform(request);
+  const permitted = availablePilots(env, person);
+  if (!person && !permitted.length) throw new ClientError('برای ادامه وارد حساب ChatGPT شوید.', 401);
   if (path === '/api/auth/context' && request.method === 'GET') {
+    if (permitted.length) return { hasAccount: true, usernameOnly: true };
     const account = await stmt(db, 'SELECT role FROM app_credentials WHERE email=? AND actor_id=?', person.address, person.actor).first();
     const member = await localMember(db, person);
-    const pilot = member?.role === 'owner' && await stmt(db,
-      "SELECT email FROM members WHERE active=1 AND (actor_id,email) IN (('zaryaal-pilot:accountant','pilot-accountant@accounts.zaryaal.invalid'),('zaryaal-pilot:custodian','pilot-custodian@accounts.zaryaal.invalid')) LIMIT 1").first();
-    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account), assignedRole: authorizedRole(member), allowUsername: Boolean(pilot) };
+    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account), assignedRole: authorizedRole(member), isManager: member?.role === 'owner' || person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase() };
   }
   if (request.method !== 'POST') throw new ClientError('روش درخواست مجاز نیست.', 405);
   if (path === '/api/auth/logout') {
@@ -231,7 +233,7 @@ export async function authRoute(request, env, path) {
     if (token) {
       await stmt(db, `DELETE FROM app_sessions WHERE token_hash=? AND EXISTS(
         SELECT 1 FROM app_credentials c WHERE c.email=app_sessions.email AND ${principal})`,
-      await digest(token), ...identityArgs(person)).run();
+      await digest(token), identityArgs(person, permitted)).run();
     }
     return { status: 'signed-out', cookie: cookie(request, '', 0) };
   }
@@ -241,5 +243,9 @@ export async function authRoute(request, env, path) {
   if (raw.length > 4096) throw new ClientError('حجم درخواست بیش از حد مجاز است.', 413);
   const data = JSON.parse(raw);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new ClientError('محتوای درخواست معتبر نیست.');
-  return path.endsWith('/register') ? register(request, env, data, person) : login(request, env, data, person);
+  if (path.endsWith('/register')) {
+    if (!person || permitted.length) throw new ClientError('ثبت‌نام برای این روش ورود در دسترس نیست.', 403);
+    return register(request, env, data, person);
+  }
+  return login(request, env, data, person, permitted);
 }

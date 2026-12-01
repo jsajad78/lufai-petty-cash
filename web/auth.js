@@ -1,16 +1,7 @@
 const panel = document.querySelector('#auth');
 const dashboard = document.querySelector('.layout');
 
-const roleInfo = {
-  custodian: {
-    name: 'تنخواه‌دار', description: 'ثبت هزینه و تحویل روکش',
-    icon: '<path d="M19 8V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3M3 8h16"/><path d="M21 10h-6a2 2 0 0 0 0 4h6zM16 12h.1"/>',
-  },
-  accountant: {
-    name: 'حسابدار', description: 'شارژ تنخواه، بررسی و سند',
-    icon: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6m-6 5h1m4 0h1m-6 4h1m4 0h1"/>',
-  },
-};
+const roleInfo = { owner: 'مدیر', accountant: 'حسابدار', custodian: 'تنخواه‌دار' };
 
 function brand() {
   return '<img class="auth-logo" src="/brand/official.webp" width="62" height="62" alt="لوفای">';
@@ -27,16 +18,7 @@ function password(name, label, fresh) {
     (fresh ? 'new-password' : 'current-password') + '" maxlength="128" required>' + hint + '</label>';
 }
 
-function choices() {
-  return '<fieldset class="auth-roles"><legend>نقش شما چیست؟</legend><div>' +
-    Object.entries(roleInfo).map(([id, role]) =>
-      '<label class="auth-role"><input type="radio" name="role" value="' + id +
-      '" required><span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + role.icon + '</svg><span><b>' +
-      role.name + '</b><small>' + role.description + '</small></span></span></label>').join('') + '</div></fieldset>';
-}
-
 function validation(values, register) {
-  if (register && !values.role) return ['نقش خود را انتخاب کنید.', 'input[name="role"]'];
   if (register && !values.name.trim()) return ['نام و نام خانوادگی را وارد کنید.', 'input[name="name"]'];
   if (!values.password) return ['رمز عبور را وارد کنید.', 'input[name="password"]'];
   if (register && [...values.password].length < 12) return ['رمز عبور باید حداقل ۱۲ نویسه باشد.', 'input[name="password"]'];
@@ -46,6 +28,7 @@ function validation(values, register) {
 
 const embedded = window.top !== window.self;
 const openInTab = '<a class="auth-tab-link" href="/" target="_blank" rel="noopener">باز کردن تنخواه در تب جدا</a>';
+const emailSignIn = '<a class="auth-tab-link" href="/signin-with-chatgpt?return_to=%2F" target="_top">ورود یا ثبت‌نام با ایمیل ChatGPT</a>';
 
 export function showDashboard() {
   panel.hidden = true;
@@ -71,23 +54,25 @@ export async function showAuth(api, ready, sessionNotice = '') {
 
   const render = (register, notice = '') => {
     const title = register ? 'ساخت حساب تنخواه' : 'ورود به حساب';
-    const usernameLogin = !register && context.allowUsername;
-    const role = register && Object.hasOwn(roleInfo, context.assignedRole) ? context.assignedRole : null;
+    const usernameLogin = !register && context.usernameOnly;
+    const role = context.isManager ? 'owner' : context.assignedRole;
     shell('<h2 class="auth-title">' + title + '</h2>' +
       (embedded || notice ? '<p class="auth-help">' + openInTab + '</p>' : '') +
       '<form id="auth-form" class="auth-form" method="post" novalidate>' +
-      (register ? (role ? '<p class="auth-help">نقش شما <b>' + roleInfo[role].name + '</b></p>' : choices()) +
+      (register ? (Object.hasOwn(roleInfo, role) ? '<p class="auth-help">نقش شما <b>' + roleInfo[role] + '</b></p>' :
+        '<p class="auth-help">مدیر زریال ثبت‌نام را بررسی و نقش شما را تعیین می‌کند.</p>') +
         '<label class="field auth-field">نام و نام خانوادگی<input name="name" autocomplete="name" maxlength="100" required></label>' : '') +
-      (usernameLogin ? '<label class="field auth-field">نام کاربری یا ایمیل<input name="identifier" dir="ltr" autocomplete="username" maxlength="254" required></label>' :
+      (usernameLogin ? '<label class="field auth-field">نام کاربری<input name="identifier" dir="ltr" autocomplete="username" maxlength="254" required></label>' :
         '<label class="field auth-field">ایمیل حساب ChatGPT<input name="email" type="email" dir="ltr" autocomplete="username" readonly></label>') +
       password('password', 'رمز عبور', register) +
       (register ? password('confirm', 'تکرار رمز عبور', true) : '') +
       '<label class="reveal-password"><input type="checkbox"> نمایش رمز عبور</label>' +
-      '<p class="auth-error" role="alert"></p><button class="btn auth-primary" type="submit">' + (register ? 'ثبت‌نام' : 'ورود') + '</button></form>');
+      '<p class="auth-error" role="alert"></p><button class="btn auth-primary" type="submit">' + (register ? 'ثبت‌نام' : 'ورود') + '</button></form>' +
+      (usernameLogin ? '<p class="auth-help">' + emailSignIn + '</p>' : ''));
     const form = panel.querySelector('#auth-form');
     const submit = form.querySelector('button[type="submit"]');
     const warning = form.querySelector('.auth-error');
-    form.elements[usernameLogin ? 'identifier' : 'email'].value = context.email;
+    if (!usernameLogin) form.elements.email.value = context.email;
     if (register) form.elements.name.value = context.name ?? '';
     warning.textContent = notice;
     form.querySelector('.reveal-password input').addEventListener('change', event => {
@@ -100,7 +85,11 @@ export async function showAuth(api, ready, sessionNotice = '') {
       warning.textContent = '';
       const values = Object.fromEntries(new FormData(form));
       if (!usernameLogin) values.email = context.email;
-      if (role) values.role = role;
+      if (usernameLogin && !values.identifier.trim()) {
+        warning.textContent = 'نام کاربری را وارد کنید.';
+        form.elements.identifier.focus();
+        return;
+      }
       const invalid = validation(values, register);
       if (invalid) {
         const [message, field] = invalid;
@@ -113,7 +102,7 @@ export async function showAuth(api, ready, sessionNotice = '') {
         const result = await api(register ? 'auth/register' : 'auth/login', values);
         context.hasAccount = true;
         if (result.status === 'pending') {
-          shell('<h2 class="auth-title">در انتظار تأیید مالک</h2><p>درخواست نقش شما ثبت شده است. پس از تأیید مالک، با همین ایمیل و رمز عبور وارد شوید.</p>' +
+          shell('<h2 class="auth-title">در انتظار تأیید مدیر</h2><p>ثبت‌نام انجام شد. پس از تأیید مدیر زریال، با همین ایمیل و رمز عبور وارد شوید.</p>' +
             '<button type="button" id="auth-return" class="btn auth-primary">بازگشت به ورود</button>');
           panel.querySelector('#auth-return').addEventListener('click', () => render(false));
         } else {

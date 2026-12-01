@@ -1,7 +1,7 @@
 import assets from './assets.js';
 import { adminChange, adminList } from './admin.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
-import { authRoute, provisionPilotUsers, signedInMember } from './auth.js';
+import { authRoute, provisionPilotUsers, signedInMember, usernameFor } from './auth.js';
 import { assignCenters, costCenters, reviewCenters, reviewDecisions, allocateCenters } from './company.js';
 import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, manageCatalog, saveCatalog } from './accounts.js';
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
@@ -13,9 +13,12 @@ const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(b
 });
 const finance = user => user.role === 'owner' || user.role === 'accountant';
 const requireFinance = user => { if (!finance(user)) deny(); };
+const requireOwner = user => { if (user.role !== 'owner') deny(); };
+const requireExpenseEntry = user => { if (user.role === 'accountant') deny(); };
 const methods = new Set(['transfer', 'paper', 'cash', 'card']);
 
 async function fund(db, user, address) {
+  if (address === user.email && user.role === 'accountant') deny();
   if (address && address !== user.email) {
     requireFinance(user);
     const selected = await stmt(db, `SELECT email FROM members WHERE email=? AND role IN ('owner','custodian')`, address).first();
@@ -77,15 +80,16 @@ async function state(env, user, address) {
   const { receivable_code, ...activeConfig } = config[0];
   return {
     requests, reviewQueue, centers, assigned, followUp,
-    ledgerCustodians: finance(user) ? await ledgerCustodians(env) : undefined,
-    accountCount: finance(user) ? (await stmt(db, 'SELECT COUNT(*) AS total FROM account_catalog WHERE archived=0').first()).total : undefined,
+    ledgerCustodians: user.role === 'owner' ? await ledgerCustodians(env) : undefined,
+    accountCount: user.role === 'owner' ? (await stmt(db, 'SELECT COUNT(*) AS total FROM account_catalog WHERE archived=0').first()).total : undefined,
     user: { email: user.email, name: user.name, role: user.role }, target, today: dateText(new Date()),
     config: finance(user) ? activeConfig : {
       company: config[0].company, ceiling: config[0].ceiling,
       receipt_only_limit: config[0].receipt_only_limit, auto_cover_balance: config[0].auto_cover_balance,
     },
     categories: finance(user) ? categories : categories.filter(c => c.active).map(({ id, name, active }) => ({ id, name, active })),
-    members: finance(user) ? members : members.map(({ email, name, role }) => ({ email, name, role })),
+    members: finance(user) ? members.map(member => ({ ...member, username: usernameFor(member.email) })) :
+      members.map(({ email, name, role }) => ({ email, name, role })),
     detail: finance(user) ? detail[0]?.code ?? '' : '',
     expenses: expenses.map(expenseView), charges, covers, summary: summary[0],
   };
@@ -117,7 +121,7 @@ async function history(db, user, query) {
 }
 
 async function configure(db, user, input) {
-  requireFinance(user);
+  requireOwner(user);
   const company = input.company == null ? null : clean(input.company, 'نام مجموعه', 100, false);
   const limit = input.ceiling == null ? null : integer(input.ceiling, 'سقف ثبت', 0);
   const receiptOnly = input.receipt_only_limit == null ? null : integer(input.receipt_only_limit, 'سقف ثبت فقط با فیش', 0);
@@ -134,7 +138,7 @@ async function configure(db, user, input) {
 }
 
 async function category(db, user, input) {
-  requireFinance(user);
+  requireOwner(user);
   const name = clean(input.name, 'نام دسته هزینه', 80);
   const account = code(input.code, 'کد معین هزینه');
   const detail = code(input.detail, 'کد تفصیلی هزینه');
@@ -167,14 +171,18 @@ async function member(db, user, input) {
 async function approveMember(db, user, input) {
   if (user.role !== 'owner') deny();
   const address = email(input.email);
-  const existing = await stmt(db, 'SELECT email FROM app_credentials WHERE email=?', address).first();
-  if (!existing) missing();
-  await stmt(db, `INSERT OR IGNORE INTO members(email,name,actor_id,role)
-    SELECT email,name,actor_id,role FROM app_credentials WHERE email=?`, address).run();
+  const role = input.role;
+  if (!['accountant', 'custodian'].includes(role)) throw new ClientError('نقش همکار را انتخاب کنید.');
+  const result = await db.batch([
+    stmt(db, `UPDATE app_credentials SET role=? WHERE email=? AND NOT EXISTS(SELECT 1 FROM members WHERE email=?)`, role, address, address),
+    stmt(db, `INSERT OR IGNORE INTO members(email,name,actor_id,role)
+      SELECT email,name,actor_id,role FROM app_credentials WHERE email=?`, address),
+  ]);
+  if (result[0].meta.changes !== 1 || result[1].meta.changes !== 1) throw new ClientError('این درخواست قبلاً تعیین تکلیف شده است.', 409);
 }
 
 async function setDetail(env, user, input) {
-  requireFinance(user);
+  requireOwner(user);
   const db = env.DB;
   const target = await fund(db, user, input.fund);
   const account = code(input.code, 'کد تفصیلی تنخواه‌دار');
@@ -196,6 +204,7 @@ async function setDetail(env, user, input) {
 async function charge(db, user, input) {
   requireFinance(user);
   const target = await fund(db, user, input.fund);
+  if (target === user.email && user.role === 'accountant') throw new ClientError('ابتدا مدیر باید یک تنخواه‌دار فعال تعریف کند.', 409);
   const id = uuid(input.id);
   const amount = integer(input.amount, 'مبلغ شارژ');
   const day = date(input.date);
@@ -203,9 +212,12 @@ async function charge(db, user, input) {
   if (!methods.has(method)) throw new ClientError('روش پرداخت را انتخاب کنید.');
   const reference = clean(input.reference, 'شماره پیگیری یا مرجع', 100);
   const description = clean(input.description, 'توضیحات', 250, false);
-  await stmt(db, `INSERT INTO charges(id,custodian,amount,date,method,reference,description,actor,created)
-    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-  id, target, amount, day, method, reference, description, user.email, now()).run();
+  const saved = await stmt(db, `INSERT INTO charges(id,custodian,amount,date,method,reference,description,actor,created)
+    SELECT ?,email,?,?,?,?,?,?,? FROM members WHERE email=? AND active=1 ON CONFLICT(id) DO NOTHING`,
+  id, amount, day, method, reference, description, user.email, now(), target).run();
+  if (!saved.meta.changes && !await stmt(db, 'SELECT id FROM charges WHERE id=? AND custodian=?', id, target).first()) {
+    throw new ClientError('این تنخواه فعال نیست و شارژ جدید نمی‌پذیرد.', 409);
+  }
 }
 
 const LIMIT = 4 * 1024 * 1024;
@@ -257,6 +269,7 @@ async function expensedEvidence(db, old, form) {
 }
 
 async function expense(request, db, bucket, user) {
+  requireExpenseEntry(user);
   const maxBody = LIMIT * 4 + 65536;
   if (Number(request.headers.get('content-length')) > maxBody) throw new ClientError('حجم ضمیمه‌ها بیش از حد مجاز است.', 413);
   const form = await request.formData();
@@ -289,7 +302,7 @@ async function expense(request, db, bucket, user) {
   const actor = form.get('mode') === 'custodian' ? false : finance(user);
   const current = await stmt(db, 'SELECT ceiling,receipt_only_limit FROM settings WHERE id=1').first();
   if (!actor && (current.ceiling === 0 || amount >= current.ceiling)) {
-    throw new ClientError(current.ceiling ? 'مبلغ باید کمتر از سقف ثبت تنخواه‌دار باشد.' : 'ابتدا حسابدار باید سقف ثبت هزینه را تعیین کند.');
+    throw new ClientError(current.ceiling ? 'مبلغ باید کمتر از سقف ثبت تنخواه‌دار باشد.' : 'ابتدا مدیر باید سقف ثبت هزینه را تعیین کند.');
   }
   const available = await stmt(db, 'SELECT id FROM categories WHERE id=? AND (active=1 OR id=?)', category, old?.category ?? '').first();
   if (!available) throw new ClientError('دسته هزینه غیرفعال است.');
@@ -369,6 +382,7 @@ async function expenseReceipt(db, id, target, operation) {
 }
 
 async function voidExpense(db, user, input) {
+  requireExpenseEntry(user);
   const target = await fund(db, user, input.fund);
   const outcome = await stmt(db, `UPDATE expenses SET state='void',rev=rev+1,updated=?
     WHERE id=? AND custodian=? AND actor=? AND cover_id IS NULL AND state<>'void' AND rev=?`,
@@ -377,6 +391,7 @@ async function voidExpense(db, user, input) {
 }
 
 async function submitCover(db, user, input) {
+  requireExpenseEntry(user);
   const target = await fund(db, user, input.fund);
   const id = uuid(input.id);
   const selected = Array.isArray(input.expenses) ? [...new Set(input.expenses.map(uuid))] : [];
@@ -499,7 +514,7 @@ async function review(db, user, input) {
   if (accepted.some(item => item.date > voucherDate)) throw new ClientError('تاریخ سند باید برابر یا بعد از آخرین هزینه پذیرفته‌شده باشد.');
   const saved = await voucherAccounts(db, cover, accepted);
   const supplied = input.sepidar ?? {};
-  const remember = supplied.remember !== false;
+  const remember = user.role === 'owner' && supplied.remember === true;
   const assigned = allocateCenters(saved.centers, accepted, input.cost_centers);
   const accountByRow = supplied.rows ?? {};
   if (!accountByRow || typeof accountByRow !== 'object' || Array.isArray(accountByRow) ||
@@ -600,7 +615,7 @@ async function api(request, env, url) {
     const { cookie, ...result } = await authRoute(request, env, path);
     return json(result, 200, cookie ? { 'Set-Cookie': cookie } : {});
   }
-  const user = await signedInMember(request, db);
+  const user = await signedInMember(request, env);
   if (finance(user) && (path === '/api/state' || path.startsWith('/api/catalog'))) await ensureDefaultCatalog(env);
   if (request.method === 'GET') {
     if (path === '/api/state') return json(await state(env, user, url.searchParams.get('fund')));
@@ -663,7 +678,7 @@ async function api(request, env, url) {
     return json(await adminChange(env, user, input, payment));
   }
   if (path === '/api/catalog') {
-    requireFinance(user);
+    requireOwner(user);
     if (Number(request.headers.get('content-length')) > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
     const body = await request.text();
     if (body.length > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
@@ -688,9 +703,9 @@ async function api(request, env, url) {
   const input = await request.json();
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ClientError('محتوای درخواست معتبر نیست.');
   switch (path) {
-    case '/api/centers': requireFinance(user); await costCenters(db, input); break;
-    case '/api/centers/assign': requireFinance(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
-    case '/api/catalog/account': requireFinance(user); await manageCatalog(db, input); break;
+    case '/api/centers': requireOwner(user); await costCenters(db, input); break;
+    case '/api/centers/assign': requireOwner(user); await assignCenters(db, await fund(db, user, input.fund), input.centers); break;
+    case '/api/catalog/account': requireOwner(user); await manageCatalog(db, input); break;
     case '/api/withdrawal/return': requireFinance(user); await confirmReturn(db, await fund(db, user, input.fund), user, input); break;
     case '/api/settings': await configure(db, user, input); break;
     case '/api/admin/records': return json(await adminChange(env, user, input));
@@ -750,10 +765,9 @@ export default {
     const asset = assets[url.pathname];
     if (!asset || request.method !== 'GET') return new Response('پیدا نشد', { status: 404 });
     if (url.pathname === '/') {
-      if (env.DB) await Promise.all([
-        ensureDefaultCatalog(env).catch(error => console.error('Catalog initialization:', error.name)),
-        provisionPilotUsers(env).catch(error => console.error('Pilot setup:', error.name)),
-      ]);
+      if (env.DB && env.ZARYAAL_PILOT_BOOTSTRAP) {
+        await provisionPilotUsers(env).catch(error => console.error('Pilot setup:', error.name));
+      }
       return html(asset.body);
     }
     return new Response(asset.binary ? Uint8Array.from(atob(asset.body), char => char.charCodeAt(0)) : asset.body, { headers: {
