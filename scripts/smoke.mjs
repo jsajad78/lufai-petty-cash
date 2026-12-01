@@ -349,8 +349,26 @@ try {
     check((await guest('GET', route)).status === 401, 'اطلاعات مالی بدون نشست در دسترس نیستند: ' + route.split('/').slice(0, 3).join('/'));
   }
   const loginContext = await json(await owner('GET', '/api/auth/context'));
-  check(loginContext.body.isManager && loginContext.body.name === 'سجاد' && !loginContext.body.usernameOnly,
-    'حساب سجاد با ایمیل تأییدشده به‌عنوان مدیر مشخص است');
+  check(loginContext.body.isManager && loginContext.body.name === 'سجاد' && loginContext.body.allowUsername && !loginContext.body.usernameOnly,
+    'فرم ورود سجاد ایمیل فعلی یا نام کاربری تست را می‌پذیرد');
+  const sameBrowser = client('smoke-owner', ownerEmail);
+  check((await json(await signInPilot(sameBrowser, 'mr.bagherzade'))).body.status === 'signed-in' &&
+    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'accountant' &&
+    (await sameBrowser('GET', '/api/admin/records?section=members')).status === 403,
+    'با همان نشست ChatGPT سجاد، ورود با نام کاربری فقط نقش حسابدار را می‌دهد');
+  await sameBrowser('POST', '/api/auth/logout', {});
+  check((await sameBrowser('GET', '/api/state')).status === 401, 'خروج اپ نشست تست را می‌بندد');
+  check((await json(await signInPilot(sameBrowser, 'mr.jafari'))).body.status === 'signed-in' &&
+    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'custodian',
+    'در همان مرورگر ورود با نام کاربری تنخواه‌دار هم کار می‌کند');
+  await sameBrowser('POST', '/api/auth/logout', {});
+  check((await json(await sameBrowser('POST', '/api/auth/login', { identifier: ownerEmail, password }))).body.status === 'signed-in' &&
+    (await json(await sameBrowser('GET', '/api/state'))).body.user.role === 'owner',
+    'ایمیل تأییدشده و رمز سجاد در همان فرم نشست مدیر می‌سازد');
+  const newSiteUser = client('smoke-fresh-member', 'fresh-member@smoke.invalid');
+  check((await json(await register(newSiteUser, ownerEmail, 'ثبت‌نام آزمایشی', 'custodian'))).status === 403 &&
+    (await json(await register(newSiteUser, 'fresh-member@smoke.invalid', 'ثبت‌نام آزمایشی', 'custodian'))).body.status === 'pending',
+    'فیلد قابل ویرایش ایمیل فقط پس از تطبیق با هویت ChatGPT درخواست ثبت‌نام می‌سازد');
   const accountTest = client();
   const ownPilotLogin = await json(await signInPilot(accountTest, 'mr.bagherzade'));
   const actingAccountant = await json(await accountTest('GET', '/api/state'));
@@ -365,7 +383,6 @@ try {
   check(limitedPilot.body.status === 'signed-in' && pilotState.body.user.role === 'custodian' && pilotState.body.user.name === 'جعفری',
     'جعفری با نام کاربری خودش و نشست مستقل تنخواه‌دار وارد می‌شود');
   check((await custodianTest('GET', '/api/catalog')).status === 403, 'تنخواه‌دار تست به کدینگ مالی دسترسی ندارد');
-  check((await signInPilot(owner, 'mr.bagherzade')).status === 400, 'نشست ChatGPT سجاد برای ورود دو حساب تست استفاده نمی‌شود');
   for (const route of ['settings', 'catalog', 'catalog/account', 'category', 'centers', 'detail', 'expense', 'cover']) {
     check((await accountTest('POST', '/api/' + route, {})).status === 403,
       'حسابدار اجازه عملیات مدیریتی یا ثبت تنخواه‌دار را ندارد: ' + route);

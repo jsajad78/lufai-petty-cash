@@ -29,6 +29,7 @@ function validation(values, register) {
 const embedded = window.top !== window.self;
 const openInTab = '<a class="auth-tab-link" href="/" target="_blank" rel="noopener">باز کردن تنخواه در تب جدا</a>';
 const emailSignIn = '<a class="auth-tab-link" href="/signin-with-chatgpt?return_to=%2F" target="_top">ورود یا ثبت‌نام با ایمیل ChatGPT</a>';
+const changeChatGPT = '<a class="auth-tab-link" href="/signout-with-chatgpt?return_to=%2F" target="_top">تغییر حساب ChatGPT</a>';
 
 export function showDashboard() {
   panel.hidden = true;
@@ -54,7 +55,12 @@ export async function showAuth(api, ready, sessionNotice = '') {
 
   const render = (register, notice = '') => {
     const title = register ? 'ساخت حساب تنخواه' : 'ورود به حساب';
-    const usernameLogin = !register && context.usernameOnly;
+    const allowsUsername = context.usernameOnly || context.allowUsername;
+    const identifierLabel = context.usernameOnly ? 'نام کاربری' : allowsUsername ? 'نام کاربری یا ایمیل' : 'ایمیل';
+    const identifier = register ? 'email' : 'identifier';
+    const alternate = context.usernameOnly ? emailSignIn : register && allowsUsername ?
+      '<a class="auth-tab-link" href="#login" data-auth-mode="login">ورود با نام کاربری</a>' :
+      !register && !context.hasAccount ? '<a class="auth-tab-link" href="#register" data-auth-mode="register">ثبت‌نام با ایمیل ChatGPT</a>' : '';
     const role = context.isManager ? 'owner' : context.assignedRole;
     shell('<h2 class="auth-title">' + title + '</h2>' +
       (embedded || notice ? '<p class="auth-help">' + openInTab + '</p>' : '') +
@@ -62,19 +68,28 @@ export async function showAuth(api, ready, sessionNotice = '') {
       (register ? (Object.hasOwn(roleInfo, role) ? '<p class="auth-help">نقش شما <b>' + roleInfo[role] + '</b></p>' :
         '<p class="auth-help">مدیر زریال ثبت‌نام را بررسی و نقش شما را تعیین می‌کند.</p>') +
         '<label class="field auth-field">نام و نام خانوادگی<input name="name" autocomplete="name" maxlength="100" required></label>' : '') +
-      (usernameLogin ? '<label class="field auth-field">نام کاربری<input name="identifier" dir="ltr" autocomplete="username" maxlength="254" required></label>' :
-        '<label class="field auth-field">ایمیل حساب ChatGPT<input name="email" type="email" dir="ltr" autocomplete="username" readonly></label>') +
+      '<label class="field auth-field">' + (register ? 'ایمیل حساب ChatGPT' : identifierLabel) +
+      '<input name="' + identifier + '" type="' + (register ? 'email' : 'text') + '" dir="ltr" autocomplete="username" ' +
+      'autocapitalize="none" spellcheck="false" maxlength="254" required></label>' +
       password('password', 'رمز عبور', register) +
       (register ? password('confirm', 'تکرار رمز عبور', true) : '') +
       '<label class="reveal-password"><input type="checkbox"> نمایش رمز عبور</label>' +
       '<p class="auth-error" role="alert"></p><button class="btn auth-primary" type="submit">' + (register ? 'ثبت‌نام' : 'ورود') + '</button></form>' +
-      (usernameLogin ? '<p class="auth-help">' + emailSignIn + '</p>' : ''));
+      (alternate ? '<p class="auth-help">' + alternate + '</p>' : '') +
+      (context.email ? '<p class="auth-help" data-change-email hidden>' + changeChatGPT + '</p>' : ''));
     const form = panel.querySelector('#auth-form');
     const submit = form.querySelector('button[type="submit"]');
     const warning = form.querySelector('.auth-error');
-    if (!usernameLogin) form.elements.email.value = context.email;
+    const idField = form.elements[identifier];
+    const changeEmail = panel.querySelector('[data-change-email]');
+    idField.value = context.email ?? '';
     if (register) form.elements.name.value = context.name ?? '';
     warning.textContent = notice;
+    panel.querySelector('[data-auth-mode]')?.addEventListener('click', event => {
+      event.preventDefault();
+      render(!register);
+      panel.querySelector('input')?.focus();
+    });
     form.querySelector('.reveal-password input').addEventListener('change', event => {
       form.querySelectorAll('input[name="password"], input[name="confirm"]').forEach(input => {
         input.type = event.target.checked ? 'text' : 'password';
@@ -84,10 +99,17 @@ export async function showAuth(api, ready, sessionNotice = '') {
       event.preventDefault();
       warning.textContent = '';
       const values = Object.fromEntries(new FormData(form));
-      if (!usernameLogin) values.email = context.email;
-      if (usernameLogin && !values.identifier.trim()) {
-        warning.textContent = 'نام کاربری را وارد کنید.';
-        form.elements.identifier.focus();
+      const entered = values[identifier].trim();
+      if (changeEmail) changeEmail.hidden = true;
+      if (!entered) {
+        warning.textContent = (register ? 'ایمیل' : identifierLabel) + ' را وارد کنید.';
+        idField.focus();
+        return;
+      }
+      if (context.email && (register || entered.includes('@')) && entered.toLowerCase() !== context.email) {
+        warning.textContent = 'این ایمیل با حساب ChatGPT فعلی متفاوت است.';
+        changeEmail.hidden = false;
+        idField.focus();
         return;
       }
       const invalid = validation(values, register);
@@ -100,7 +122,7 @@ export async function showAuth(api, ready, sessionNotice = '') {
       submit.disabled = true;
       try {
         const result = await api(register ? 'auth/register' : 'auth/login', values);
-        context.hasAccount = true;
+        if (register) context.hasAccount = true;
         if (result.status === 'pending') {
           shell('<h2 class="auth-title">در انتظار تأیید مدیر</h2><p>ثبت‌نام انجام شد. پس از تأیید مدیر زریال، با همین ایمیل و رمز عبور وارد شوید.</p>' +
             '<button type="button" id="auth-return" class="btn auth-primary">بازگشت به ورود</button>');

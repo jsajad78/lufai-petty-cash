@@ -14,8 +14,8 @@ const pilotLogins = Object.fromEntries([
 const pilotNames = new Map(Object.entries(pilotLogins).map(([username, pilot]) => [pilot.address, username]));
 export const usernameFor = address => pilotNames.get(address);
 
-function availablePilots(env, person) {
-  return !person && env.ZARYAAL_USERNAME_LOGIN === 'enabled' ? Object.values(pilotLogins) : [];
+function availablePilots(env) {
+  return env.ZARYAAL_USERNAME_LOGIN === 'enabled' ? Object.values(pilotLogins) : [];
 }
 
 const principal = `(c.email,c.actor_id) IN (SELECT json_extract(value,'$.address'),json_extract(value,'$.actor') FROM json_each(?))`;
@@ -120,7 +120,7 @@ export async function signedInMember(request, env) {
     JOIN app_credentials c ON c.email=s.email JOIN members m ON m.email=c.email
     WHERE s.token_hash=? AND s.expires>? AND m.actor_id=c.actor_id AND m.active=1 AND ${principal}
       AND (m.role=c.role OR (m.role='owner' AND c.role='accountant'))`,
-  await digest(token), time(), identityArgs(person, availablePilots(env, person))).first();
+  await digest(token), time(), identityArgs(person, availablePilots(env))).first();
   if (!user) throw new ClientError('نشست شما پایان یافته است. دوباره وارد شوید.', 401);
   return user;
 }
@@ -192,7 +192,7 @@ async function login(request, env, data, person, permitted) {
   const password = passwordText(data.password, 1);
   const candidate = Object.hasOwn(pilotLogins, identifier) ? pilotLogins[identifier] : null;
   const pilot = permitted.includes(candidate) ? candidate : null;
-  const limitKey = person?.actor ?? 'username:' + (pilot?.actor ?? 'unknown') + ':' +
+  const limitKey = (pilot ? null : person?.actor) ?? 'username:' + (pilot?.actor ?? 'unknown') + ':' +
     (request.headers.get('cf-connecting-ip') ?? 'local');
   const clock = time();
   const limit = await stmt(db, `INSERT INTO app_signin_attempts(actor_id,expires,attempts) VALUES(?,?,1)
@@ -219,13 +219,15 @@ async function login(request, env, data, person, permitted) {
 export async function authRoute(request, env, path) {
   const db = env.DB;
   const person = platform(request);
-  const permitted = availablePilots(env, person);
+  const permitted = availablePilots(env);
   if (!person && !permitted.length) throw new ClientError('برای ادامه وارد حساب ChatGPT شوید.', 401);
   if (path === '/api/auth/context' && request.method === 'GET') {
-    if (permitted.length) return { hasAccount: true, usernameOnly: true };
+    if (!person) return { hasAccount: true, usernameOnly: true };
     const account = await stmt(db, 'SELECT role FROM app_credentials WHERE email=? AND actor_id=?', person.address, person.actor).first();
     const member = await localMember(db, person);
-    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account), assignedRole: authorizedRole(member), isManager: member?.role === 'owner' || person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase() };
+    return { email: person.address, name: member?.name ?? '', hasAccount: Boolean(account),
+      assignedRole: authorizedRole(member), allowUsername: permitted.length > 0,
+      isManager: member?.role === 'owner' || person.address === env.ZARYAAL_OWNER_EMAIL?.trim().toLowerCase() };
   }
   if (request.method !== 'POST') throw new ClientError('روش درخواست مجاز نیست.', 405);
   if (path === '/api/auth/logout') {
@@ -244,7 +246,7 @@ export async function authRoute(request, env, path) {
   const data = JSON.parse(raw);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new ClientError('محتوای درخواست معتبر نیست.');
   if (path.endsWith('/register')) {
-    if (!person || permitted.length) throw new ClientError('ثبت‌نام برای این روش ورود در دسترس نیست.', 403);
+    if (!person) throw new ClientError('ثبت‌نام را با ورود به حساب ChatGPT شروع کنید.', 403);
     return register(request, env, data, person);
   }
   return login(request, env, data, person, permitted);
