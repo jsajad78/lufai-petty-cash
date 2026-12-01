@@ -59,7 +59,8 @@ const empty = (glyph, title, hint, action = '') => '<div class="empty"><span cla
   title + '</h3><p>' + hint + '</p>' + action + '</div>';
 
 let state;
-let selectedFund = '';
+const fundSelections = new Map();
+let loadedFund = '';
 let activePage = 'dashboard';
 let loadCounter = 0;
 let moreFlags = {};
@@ -95,6 +96,20 @@ const canFinance = () => state?.user.role === 'owner' || state?.user.role === 'a
 const isOwner = () => state?.user.role === 'owner';
 const canEnterExpense = () => state?.user.role !== 'accountant';
 
+function currentRoute() {
+  const [section, tab] = location.hash.slice(1).split('/');
+  const requested = section === 'settings' ? 'admin' : section;
+  const page = Object.hasOwn(pages, requested) && (requested !== 'admin' || isOwner()) ? requested : 'dashboard';
+  return { page, tab };
+}
+
+function fundScope() {
+  const { page, tab } = currentRoute();
+  return page === 'admin' && tab === 'centers' ? 'centers' : page;
+}
+
+const requestedFund = () => fundSelections.get(fundScope()) ?? '';
+
 async function api(route, body) {
   const headers = body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
   const response = await fetch('/api/' + route, body === undefined ? {} : {
@@ -118,10 +133,13 @@ function notify(text) {
 
 async function load(afterAuth = false) {
   const turn = ++loadCounter;
+  const fund = requestedFund();
   try {
-    const next = await api('state' + (selectedFund ? '?fund=' + encodeURIComponent(selectedFund) : ''));
+    const next = await api('state' + (fund ? '?fund=' + encodeURIComponent(fund) : ''));
     if (turn !== loadCounter) return;
+    if (fund !== requestedFund()) return load(afterAuth);
     state = next;
+    loadedFund = fund;
     showDashboard();
     for (const name of ['expenses', 'charges', 'covers']) {
       moreFlags[name] = state[name].length > 200;
@@ -135,7 +153,8 @@ async function load(afterAuth = false) {
       state = null;
       accounts = [];
       accountsLoaded = false;
-      selectedFund = '';
+      fundSelections.clear();
+      loadedFund = '';
       view.replaceChildren();
       dialog.close();
       const notice = afterAuth ? 'نشست ورود در این صفحه فعال نشد. تنخواه را در تب جدا باز کنید و با رمز خود وارد شوید.' : '';
@@ -150,19 +169,14 @@ async function load(afterAuth = false) {
 
 function render() {
   if (!state) return;
-  const hashPage = location.hash.slice(1).split('/')[0];
-  const requested = hashPage === 'settings' ? 'admin' : hashPage;
-  activePage = Object.hasOwn(pages, requested) && (requested !== 'admin' || isOwner()) ? requested : 'dashboard';
+  activePage = currentRoute().page;
   $('#nav').innerHTML = Object.entries(pages).filter(([key]) => key !== 'admin' || isOwner()).map(([key, [label, glyph]]) =>
     '<a href="#' + key + '"' + (key === activePage ? ' aria-current="page"' : '') + '>' + icon(glyph) + '<span>' + label + '</span></a>').join('');
   const username = state.user.name || state.user.email;
-  $('#account').innerHTML = '<span class="avatar">' + escape(username[0]) + '</span><div><strong>' + escape(username) + '</strong><small>' +
+  $('#account').innerHTML = '<span class="avatar" aria-hidden="true">' + escape(username[0]) + '</span><div><strong>' + escape(username) + '</strong><small>' +
     escape(roles[state.user.role]) + '</small></div>';
   $('#crumb').textContent = pages[activePage][0] + (state.config.company ? ' · ' + state.config.company : '');
-  const funds = state.members.filter(m => m.role !== 'accountant' || m.email === state.target).map(m => [m.email, m.name]);
-  $('#top-actions').innerHTML = (canFinance() && funds.length > 1 ? '<label aria-label="انتخاب تنخواه">' +
-    select('activeFund', funds, state.target) + '</label>' : '') +
-    btn('راهنما', 'tour', 'secondary compact') + btn('خروج', 'logout', 'secondary compact');
+  $('#top-actions').innerHTML = btn('راهنما', 'tour', 'secondary compact') + btn('خروج', 'logout', 'secondary compact');
   const views = { dashboard, expenses, charges, covers, admin: settings };
   view.innerHTML = views[activePage]();
   const filter = view.querySelector('[data-admin-filter]');
@@ -184,11 +198,27 @@ function heading(title, sub, actions = '') {
     actions + '</div></div>';
 }
 
+const fundMembers = () => state.members.filter(member => member.role === 'custodian' || member.has_fund_history);
+const chargeRecipients = () => fundMembers().filter(member => member.active);
+const fundOptions = members => members.map(member => [member.email, member.name]);
+
+function fundCaption(text) {
+  const fund = canFinance() && fundMembers().find(member => member.email === state.target);
+  return fund ? text + ' · تنخواه ' + escape(fund.name) : text;
+}
+
+function fundFilter() {
+  if (!canFinance()) return '';
+  const funds = fundMembers();
+  return funds.length > 1 ? '<div class="fund-filter">' +
+    field('تنخواه‌دار', select('fundFilter', fundOptions(funds), state.target)) + '</div>' : '';
+}
+
 const newExpense = () => canEnterExpense() ? btn('ثبت هزینه', 'new-expense', 'primary', 'plus') : '';
 const canDeclare = () => state.user.role !== 'accountant' && state.target === state.user.email;
 const newWithdrawal = () => canDeclare() ? btn('اعلام برداشت شخصی', 'new-withdrawal', 'secondary', 'wallet') : '';
 const availableCash = () => state.summary.charged - state.summary.spent - state.summary.personal;
-const newCharge = () => canFinance() && (isOwner() || state.target !== state.user.email) ? btn('ثبت شارژ', 'new-charge', 'secondary', 'wallet') : '';
+const newCharge = () => canFinance() && chargeRecipients().length ? btn('ثبت شارژ', 'new-charge', 'secondary', 'wallet') : '';
 const newCover = () => canEnterExpense() ? btn('ساخت و تحویل روکش', 'new-cover', 'secondary', 'folder', state.summary.ready ? '' : 'disabled') : '';
 const coverNumber = cover => cover.number ?? cover.seq;
 const pager = name => moreFlags[name] ? '<div class="pager">' + btn('نمایش ردیف‌های قدیمی‌تر', 'more', 'soft compact', '', 'data-kind="' + name + '"') + '</div>' : '';
@@ -211,7 +241,7 @@ function dashboard() {
     ...(state.config.auto_cover_balance ? [['بستن خودکار روکش', 'وقتی مانده کمتر از ' + fm(state.config.auto_cover_balance) + ' تومان شود.']] : []),
   ].map(([title, description]) => '<div class="check-row">' + icon('check') + '<div><strong>' + title + '</strong><small>' + description + '</small></div></div>').join('');
   const latest = state.expenses.slice(0, 5);
-  return heading('نمای کلی تنخواه', 'هزینه‌ها، مانده و روکش‌های همین تنخواه', newCharge() + newWithdrawal() + newExpense()) +
+  return heading('نمای کلی تنخواه', fundCaption('هزینه‌ها، مانده و روکش‌ها'), newCharge() + newWithdrawal() + newExpense()) +
     '<div class="overview">' + metrics + '</div>' + reviewQueue() +
     '<div class="review-inbox">' + section('خط قرمزها و برداشت‌های شخصی',
       '<div class="panel-body cover-meta"><span><b>' + fm(followUp.flagged) + '</b> ردیف خط قرمز</span><span><b>' + fm(followUp.personal) +
@@ -250,13 +280,13 @@ function expenseTable(items, compact = false) {
 }
 
 function expenses() {
-  return heading('هزینه‌ها', 'گردش هزینه‌ها و مدارک تنخواه', newCover() + newWithdrawal() + newExpense()) +
+  return heading('هزینه‌ها', fundCaption('گردش هزینه‌ها و مدارک'), newCover() + newWithdrawal() + newExpense()) + fundFilter() +
     section('فهرست هزینه‌ها', state.expenses.length ? expenseTable(state.expenses) + pager('expenses')
       : empty('expense', 'هزینه‌ای ثبت نشده', canEnterExpense() ? 'مدرک پرداخت را با دوربین یا از گالری اضافه کنید.' : 'هزینه‌ها پس از ثبت توسط تنخواه‌دار اینجا دیده می‌شوند.', newExpense()));
 }
 
 function charges() {
-  return heading('شارژهای تنخواه', 'واریزی‌های ثبت‌شده برای این تنخواه', newCharge()) +
+  return heading('شارژهای تنخواه', fundCaption('واریزی‌های ثبت‌شده'), newCharge()) + fundFilter() +
     section('گردش شارژها', state.charges.length ? table(['تاریخ', 'روش پرداخت', 'مرجع پرداخت', 'مبلغ (تومان)', 'توضیحات'],
       state.charges.map(r => '<tr><td class="no-break">' + days(r.date) + '</td><td>' + escape(pay[r.method]) + '</td><td>' +
         escape(r.reference) + '</td><td class="amount">' + fm(r.amount) + '</td><td>' + escape(r.description || '—') + '</td></tr>').join('')) + pager('charges')
@@ -285,7 +315,7 @@ function covers() {
     '"><div><strong>روکش ' + fm(coverNumber(c)) + '</strong><small>' + fm(c.item_count) + ' هزینه · ' + chron(c.created) +
     '</small></div><div><b>' + fm(c.total) + ' تومان</b>' + badge(c.status) + '</div></button><div class="cover-mobile-output">' +
     sepidarAction(c, true) + '</div></li>').join('');
-  return heading('روکش و اسناد', 'خروجی سپیدار برای ردیف‌های پذیرفته‌شده', newCover()) +
+  return heading('روکش و اسناد', fundCaption('خروجی سپیدار برای ردیف‌های پذیرفته‌شده'), newCover()) + fundFilter() +
     section('فهرست روکش‌ها', list.length ? '<div class="wide-list">' +
       table(['شماره روکش', 'تاریخ تحویل', 'تعداد هزینه', 'مبلغ (تومان)', 'وضعیت', 'سند سپیدار', ''], items) +
       '</div><ul class="mobile-list">' + cards + '</ul>' + pager('covers') :
@@ -575,10 +605,10 @@ function centersPanel() {
   const choices = state.centers.filter(center => center.active).map(center =>
     '<label class="center-option"><input type="checkbox" name="center" value="' + center.id + '"' + (assigned.has(center.id) ? ' checked' : '') +
     '><span>' + escape(center.name) + ' <bdi>' + escape(center.code) + '</bdi></span></label>').join('');
-  const person = state.members.find(member => member.email === state.target);
-  const assign = choices ? section('مراکز تنخواه «' + escape(person?.name || state.target) + '»',
+  const person = fundMembers().find(member => member.email === state.target);
+  const assign = choices && person ? section('مراکز تنخواه «' + escape(person.name) + '»',
     '<div class="panel-body"><form data-form="assign-centers" data-fund="' + escape(state.target) + '">' +
-    '<p class="settings-help">برای تنخواه شخص دیگری، نام او را بالای صفحه انتخاب کنید.</p><div class="center-choices">' +
+    fundFilter() + '<div class="center-choices">' +
     choices + '</div>' + submitRow('ذخیره تخصیص') + '</form></div>', '',
     'حسابدار هنگام تأیید روکش از این فهرست انتخاب می‌کند. اگر چیزی مشخص نکنید، همه مراکز فعال در دسترس حسابدارند.') : '';
   return section('فهرست مراکز هزینه', centerRows ? table(['کد', 'نام مرکز', 'وضعیت'], centerRows) :
@@ -856,8 +886,13 @@ function showTour(index) {
 }
 
 function chargeForm() {
+  const recipients = chargeRecipients();
+  if (!canFinance() || !recipients.length) return;
+  const recipient = recipients.length === 1 ? '<div class="wide"><p>تنخواه‌دار <b>' + escape(recipients[0].name) +
+    '</b></p>' + input('fund', recipients[0].email, 'type="hidden"') + '</div>' :
+    field('تنخواه‌دار', select('fund', fundOptions(recipients), fundSelections.get('charges'), 'انتخاب تنخواه‌دار'), '', true);
   showDialog('ثبت شارژ تنخواه', '<form data-form="charge" data-op="' + crypto.randomUUID() + '"><div class="form-grid">' +
-    field('مبلغ شارژ (تومان)', num('amount')) + field('تاریخ شمسی', dateInput(state.today)) +
+    recipient + field('مبلغ شارژ (تومان)', num('amount')) + field('تاریخ شمسی', dateInput(state.today)) +
     field('روش پرداخت', select('method', Object.entries(pay), 'transfer')) +
     field('شماره پیگیری یا مرجع داخلی', input('reference', '', 'maxlength="100" required')) +
     field('توضیحات', area('description', '', false), '', true) + '</div>' + submitRow('ثبت شارژ و افزایش مانده') + '</form>');
@@ -1127,8 +1162,8 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('change', event => {
-  if (event.target.name === 'activeFund') {
-    selectedFund = event.target.value;
+  if (event.target.name === 'fundFilter' && canFinance()) {
+    fundSelections.set(fundScope(), event.target.value);
     load();
   }
 });
@@ -1221,6 +1256,7 @@ document.addEventListener('submit', async event => {
         body.code = form.dataset.id;
         body.ledger = true;
       }
+      if (name === 'charge') body.fund = data.get('fund');
       if (name === 'assign-centers') {
         body.fund = form.dataset.fund;
         body.centers = data.getAll('center');
@@ -1275,5 +1311,8 @@ dialog.addEventListener('close', () => {
   if (tourOpen && state) finishTour(state.user.role);
   tourOpen = false;
 });
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  if (state && requestedFund() !== loadedFund) load();
+  else render();
+});
 load();

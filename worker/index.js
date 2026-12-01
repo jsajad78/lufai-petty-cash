@@ -38,7 +38,11 @@ async function state(env, user, address) {
   const results = await db.batch([
     stmt(db, 'SELECT * FROM settings WHERE id=1'),
     stmt(db, 'SELECT id,name,code,detail,active FROM categories ORDER BY rowid'),
-    stmt(db, `SELECT m.email,m.name,m.role,CASE WHEN ?=1 THEN d.code END AS detail
+    stmt(db, `SELECT m.email,m.name,m.role,m.active,CASE WHEN ?=1 THEN d.code END AS detail,
+      (m.role='owner' AND (EXISTS(SELECT 1 FROM expenses e WHERE e.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM charges c WHERE c.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM covers c WHERE c.custodian=m.email)
+        OR EXISTS(SELECT 1 FROM personal_withdrawals w WHERE w.custodian=m.email))) AS has_fund_history
       FROM members m LEFT JOIN fund_details d ON d.custodian=m.email
       WHERE (m.role IN ('owner','custodian') OR ?=1) AND (?=1 OR m.email=?) ORDER BY m.name,m.email`,
       Number(finance(user)), Number(user.role === 'owner'), Number(finance(user)), user.email),
