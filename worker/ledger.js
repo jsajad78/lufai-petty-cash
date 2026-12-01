@@ -125,17 +125,29 @@ export function matchLedgerDetail(name, roster = ledgerDetails) {
   return partial.length === 1 ? partial[0] : null;
 }
 
-async function activeDetailCodes(db) {
-  const list = await rows(stmt(db, `SELECT code FROM account_catalog WHERE level='detail' AND archived=0`));
-  return new Set(list.map(row => row.code));
+// فهرست تفصیلی‌های فعال کدینگ؛ مبنای تطبیق نام، همان فایل سپیدارِ واردشده است.
+// مراکز هزینه از تطبیق نام کنار می‌مانند تا عنوان‌شان به حساب یک شخص وصل نشود.
+async function activeDetailRoster(db) {
+  return rows(stmt(db, `SELECT code,name FROM account_catalog
+    WHERE level='detail' AND archived=0 AND name NOT LIKE 'مرکز هزینه%' ORDER BY code`));
 }
 
 // تطبیق خودکار فقط میان تفصیلی‌های فعال انجام می‌شود تا کد حذف‌شده دوباره به کسی
 // وصل نشود و ساختن تنخواه‌دار به دلیل کد آرشیوشده رد نشود.
 export async function matchActiveLedgerDetail(db, name) {
-  const active = await activeDetailCodes(db);
-  if (!active.size) return null;
-  return matchLedgerDetail(name, ledgerDetails.filter(entry => active.has(entry.code)));
+  const roster = await activeDetailRoster(db);
+  return matchLedgerDetail(name, roster.length ? roster : ledgerDetails);
+}
+
+// مراکز هزینه‌ای که سپیدار با عنوان «مرکز هزینه …» در فهرست تفصیلی دارد، در فهرست
+// مراکز هزینه برنامه ساخته می‌شوند تا هنگام بررسی روکش انتخاب شوند.
+export async function seedLedgerCenters(db) {
+  const centers = await rows(stmt(db, `SELECT code,name FROM account_catalog
+    WHERE level='detail' AND archived=0 AND name LIKE 'مرکز هزینه%' ORDER BY code`));
+  const writes = centers.map(center => stmt(db, `INSERT INTO cost_centers(id,code,name,active) VALUES(?,?,?,1)
+    ON CONFLICT(code) DO UPDATE SET name=excluded.name,active=1`, crypto.randomUUID(), center.code,
+  center.name.replace(/^\s*مرکز\s+هزینه\s*/, '').trim() || center.name));
+  if (writes.length) await db.batch(writes);
 }
 
 // عضوی که هنوز تفصیلی ندارد، بر اساس نامش به تفصیلی فعال دفاتر وصل می‌شود.
@@ -144,10 +156,11 @@ export async function autoLinkLedgerDetails(db) {
     LEFT JOIN fund_details d ON d.custodian=m.email
     WHERE d.code IS NULL AND m.active=1 AND m.role='custodian'`));
   if (!members.length) return;
-  const active = await activeDetailCodes(db);
+  const roster = await activeDetailRoster(db);
+  const candidates = roster.length ? roster : ledgerDetails;
   const writes = [];
   for (const member of members) {
-    const match = matchLedgerDetail(member.name, ledgerDetails.filter(entry => active.has(entry.code)));
+    const match = matchLedgerDetail(member.name, candidates);
     if (!match) continue;
     writes.push(db.prepare(`INSERT INTO fund_details(custodian,code) SELECT ?,?
       WHERE NOT EXISTS(SELECT 1 FROM fund_details WHERE code=?)`)

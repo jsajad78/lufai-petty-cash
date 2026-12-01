@@ -7,7 +7,7 @@ import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, ma
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
 import { coverWrites } from './covers.js';
 import { coverPage, downloadBundle, sendFile, voucherFile } from './outputs.js';
-import { matchActiveLedgerDetail, seedLedger } from './ledger.js';
+import { autoLinkLedgerDetails, matchActiveLedgerDetail, seedLedger, seedLedgerCenters } from './ledger.js';
 import { syncSheets } from './sheets.js';
 
 const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
@@ -744,11 +744,18 @@ async function api(request, env, url) {
     return json(await adminChange(env, user, input, payment));
   }
   if (path === '/api/catalog') {
-    requireOwner(user);
+    // حسابدار فایل سپیدار را وارد می‌کند تا از این مرحله کدگذاری در همین برنامه انجام شود؛
+    // حساب کل همچنان در اختیار مدیر است و ردیف‌های کلِ فایل رد می‌شوند.
+    requireFinance(user);
     if (Number(request.headers.get('content-length')) > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
     const body = await request.text();
     if (body.length > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
-    return json(await saveCatalog(db, parse(body)));
+    const saved = await saveCatalog(db, parse(body),
+      user.role === 'owner' ? {} : { levels: ['subsidiary', 'detail'] });
+    // پس از ورود فایل، مراکز هزینه از عنوان‌های سپیدار و تفصیلی تنخواه‌داران از نام‌ها ساخته می‌شوند.
+    await seedLedgerCenters(db);
+    await autoLinkLedgerDetails(db);
+    return json(saved);
   }
   if (path === '/api/withdrawal') {
     if (user.role === 'accountant') deny();

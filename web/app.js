@@ -665,26 +665,29 @@ async function showCatalog() {
   query.addEventListener('input', () => { catalogQuery = query.value; listAccounts(); });
   visibility.addEventListener('change', () => { catalogView = visibility.value; listAccounts(); });
   listAccounts();
+}
 
-  form.elements.catalogFile.addEventListener('change', async () => {
-    const file = form.elements.catalogFile.files[0];
-    const button = form.querySelector('button[type=submit]');
-    const report = form.querySelector('[data-catalog-preview]');
-    button.disabled = true;
-    catalogDraft = null;
-    if (!file) { report.textContent = ''; return; }
-    report.textContent = 'در حال خواندن کدها…';
-    try {
-      const parsed = await readCatalog(file);
-      if (!form.isConnected || file !== form.elements.catalogFile.files[0]) return;
-      catalogDraft = parsed;
-      report.textContent = Object.entries(accountLabels).map(([type, title]) =>
-        title + ' ' + fm(parsed.filter(row => row.level === type).length)).join(' · ');
-      button.disabled = false;
-    } catch (error) {
-      if (form.isConnected && file === form.elements.catalogFile.files[0]) report.textContent = error.message;
-    }
-  });
+// فایل سپیدار یک‌بار خوانده می‌شود و پیش‌نمایش تعداد کدها را نشان می‌دهد؛ تایید فرم آن را ذخیره می‌کند.
+async function previewCatalogFile(input) {
+  const form = input.closest('form');
+  const button = form?.querySelector('button[type=submit]');
+  const report = form?.querySelector('[data-catalog-preview]');
+  if (!form || !report) return;
+  const file = input.files[0];
+  if (button) button.disabled = true;
+  catalogDraft = null;
+  if (!file) { report.textContent = ''; return; }
+  report.textContent = 'در حال خواندن کدها…';
+  try {
+    const parsed = await readCatalog(file);
+    if (!form.isConnected || file !== input.files[0]) return;
+    catalogDraft = parsed;
+    report.textContent = Object.entries(accountLabels).map(([type, title]) =>
+      title + ' ' + fm(parsed.filter(row => row.level === type).length)).join(' · ');
+    if (button) button.disabled = false;
+  } catch (error) {
+    if (form.isConnected && file === input.files[0]) report.textContent = error.message;
+  }
 }
 
 const searchKey = text => String(text).toLowerCase().trim().replace(/ي/g, 'ی').replace(/ك/g, 'ک')
@@ -1097,7 +1100,12 @@ function detailSettings() {
   const details = accounts.filter(account => account.level === 'detail' && !account.archived);
   const rows = details.slice(0, 300).map(account => '<tr><td><bdi>' + escape(account.code) + '</bdi></td><td>' + escape(account.name) + '</td><td>' +
     btn('حذف', 'catalog-remove', 'danger compact', '', 'data-level="detail" data-id="' + escape(account.code) + '"') + '</td></tr>').join('');
-  return metain + section('کدهای تفصیلی', rows ? table(['کد', 'عنوان', ''], rows) :
+  const importPanel = section('ورود کدینگ از سپیدار', '<div class="panel-body"><form data-form="catalog"><div class="stack">' +
+    field('فایل کدینگ یا گردش دفتر سپیدار', '<input type="file" name="catalogFile" accept=".xls,.xml,.csv,.tsv" required>',
+      'Excel 97–2003، XML یا CSV. کدهای معین و تفصیلی فایل اضافه می‌شوند و عنوان کدهای فعال به‌روز می‌شود.') +
+    '<p class="sub" data-catalog-preview role="status"></p></div>' + submitRow('ذخیره کدهای فایل') + '</form></div>', '',
+    'کدگذاری از این مرحله در همین برنامه انجام می‌شود: تفصیلی تنخواه‌داران و مراکز هزینه از همین فایل سپیدار خودکار ساخته می‌شوند.');
+  return importPanel + metain + section('کدهای تفصیلی', rows ? table(['کد', 'عنوان', ''], rows) :
     '<p class="inline-note">' + (accountsLoaded ? 'کد تفصیلی فعالی ثبت نشده است.' : 'در حال بارگیری کدها…') + '</p>',
     btn('افزودن تفصیلی', 'catalog-add', 'secondary compact', 'plus', 'data-level="detail"'),
     details.length ? fm(details.length) + ' کد تفصیلی فعال؛ تفصیلی تنخواه‌داران و مراکز هزینه خودکار اضافه می‌شوند و بقیه کدها را با دکمه افزودن ثبت کنید. کد حذف‌شده با همان کد دوباره فعال می‌شود.'
@@ -1225,6 +1233,7 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('change', event => {
+  if (event.target.name === 'catalogFile') { previewCatalogFile(event.target); return; }
   if (event.target.name === 'fundFilter' && canFinance()) {
     fundSelections.set(fundScope(), event.target.value);
     load();
@@ -1287,7 +1296,10 @@ document.addEventListener('submit', async event => {
     } else if (name === 'catalog') {
       if (!catalogDraft?.length) throw new Error('ابتدا یک فایل معتبر انتخاب کنید.');
       result = await api('catalog', catalogDraft);
+      catalogDraft = null;
       accounts = await api('catalog');
+      messages.catalog = 'کدینگ سپیدار به‌روز شد: ' + fm(result.count) + ' کد ذخیره شد' +
+        (result.skipped ? ' و ' + fm(result.skipped) + ' ردیف حساب کل برای تعریف توسط مدیر کنار گذاشته شد' : '') + '.';
     } else {
       if (form.dataset.id) body.id = form.dataset.id;
       if (form.dataset.op) body.id = form.dataset.op;

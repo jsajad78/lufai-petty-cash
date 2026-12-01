@@ -398,13 +398,34 @@ try {
   check((await accountTest('POST', '/api/catalog/account', {
     level: 'detail', operation: 'remove', code: '10324',
   })).status === 409, 'تفصیلی متصل به تنخواه قابل حذف نیست');
-  for (const route of ['settings', 'catalog', 'category', 'centers', 'expense', 'cover', 'withdrawal']) {
+  for (const route of ['settings', 'category', 'centers', 'expense', 'cover', 'withdrawal']) {
     check((await accountTest('POST', '/api/' + route, {})).status === 403,
       'حسابدار اجازه عملیات مدیریتی یا ثبت تنخواه را ندارد: ' + route);
   }
   const accountantCatalog = await json(await accountTest('GET', '/api/catalog'));
   check(accountantCatalog.status === 200 && Array.isArray(accountantCatalog.body),
     'حسابدار کدینگ سپیدار را برای سند می‌خواند');
+  const importedChart = await json(await accountTest('POST', '/api/catalog', [
+    { level: 'general', code: '77', name: 'حساب کل آزمایشی', parent: '' },
+    { level: 'subsidiary', code: '7701', name: 'معین آزمایشی سپیدار', parent: '' },
+    { level: 'detail', code: '10801', name: 'نمونه سپیدار', parent: '' },
+    { level: 'detail', code: '1099', name: 'مرکز هزینه دفتر اصفهان', parent: '' },
+  ]));
+  check(importedChart.status === 200 && importedChart.body.count === 3 && importedChart.body.skipped === 1,
+    'حسابدار فایل کدینگ سپیدار را وارد می‌کند و حساب کل را مدیر تعریف می‌کند');
+  const afterImport = await json(await accountTest('GET', '/api/catalog'));
+  check(afterImport.body.some(row => row.level === 'subsidiary' && row.code === '7701') &&
+    afterImport.body.some(row => row.level === 'detail' && row.code === '10801') &&
+    !afterImport.body.some(row => row.level === 'general' && row.code === '77'),
+    'کدهای معین و تفصیلی فایل سپیدار در کدینگ برنامه نشسته‌اند');
+  const importedState = await json(await accountTest('GET', '/api/state'));
+  check(importedState.body.centers.some(center => center.code === '1099' && center.name === 'دفتر اصفهان'),
+    'مرکز هزینه فایل سپیدار در فهرست مراکز هزینه ساخته می‌شود');
+  check((await json(await accountTest('POST', '/api/member', {
+    name: 'نمونه سپیدار', username: 'sepidarsample', password: 'smoke-pass-123', confirm: 'smoke-pass-123',
+  }))).status === 200, 'تنخواه‌دار هم‌نام با تفصیلی واردشده از سپیدار ساخته می‌شود');
+  const importedFund = await json(await owner('GET', '/api/state?fund=' + encodeURIComponent('sepidarsample@zaryaal.app')));
+  check(importedFund.body.detail === '10801', 'تفصیلی فایل سپیدار به تنخواه‌دار هم‌نام خودکار وصل می‌شود');
 
   const adminRoute = '/api/admin/records';
   const admin = (section, operation, id, fields = {}) =>

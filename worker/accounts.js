@@ -39,12 +39,16 @@ const insertList = `INSERT INTO account_catalog(level,code,name,parent)
   SELECT json_extract(value,'$.level'),json_extract(value,'$.code'),
     json_extract(value,'$.name'),json_extract(value,'$.parent') FROM json_each(?)`;
 
-export async function saveCatalog(db, entries) {
+// حسابدار فایل سپیدار را برای معین و تفصیلی وارد می‌کند؛ حساب کل در اختیار مدیر است.
+export async function saveCatalog(db, entries, limits = {}) {
   const list = normalizeList(entries);
+  const accepted = limits.levels ? list.filter(entry => limits.levels.includes(entry.level)) : list;
+  const skipped = list.length - accepted.length;
+  if (!accepted.length) throw new ClientError('در این فایل کد معین یا تفصیلی نیست؛ حساب کل را مدیر تعریف می‌کند.', 409);
   await stmt(db, insertList + ` WHERE 1 ON CONFLICT(level,code) DO UPDATE SET
     name=excluded.name,parent=CASE WHEN excluded.parent<>'' THEN excluded.parent ELSE account_catalog.parent END
-    WHERE account_catalog.archived=0`, JSON.stringify(list)).run();
-  return { count: list.length };
+    WHERE account_catalog.archived=0`, JSON.stringify(accepted)).run();
+  return { count: accepted.length, skipped };
 }
 
 export async function ensureDefaultCatalog(env) {
