@@ -15,7 +15,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 const days = value => String(value).replace(/[0-9]/g, d => '۰۱۲۳۴۵۶۷۸۹'[d]);
 const dateFormat = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { timeZone: 'Asia/Tehran', year: 'numeric', month: 'long', day: 'numeric' });
 const chron = value => dateFormat.format(new Date(value));
-const roles = { owner: 'مالک و حسابدار', accountant: 'حسابدار', custodian: 'تنخواه‌دار' };
+const roles = { owner: 'مدیر', accountant: 'حسابدار', custodian: 'تنخواه‌دار' };
 const pay = { transfer: 'انتقال بانکی', paper: 'فیش کاغذی', card: 'کارتخوان', cash: 'نقدی' };
 const statusLabels = { ready: 'آماده تحویل', correct: 'نیاز به اصلاح', void: 'لغو شده', submitted: 'در انتظار بررسی', approved: 'تأیید شده', returned: 'برگشت خورده', debt: 'بدهی شخصی', flagged: 'خط قرمز' };
 const pages = { dashboard: ['نمای کلی', 'home'], expenses: ['هزینه‌ها', 'expense'], charges: ['شارژها', 'wallet'], covers: ['روکش و اسناد', 'folder'], settings: ['تنظیمات', 'settings'] };
@@ -163,6 +163,18 @@ function render() {
     btn('راهنما', 'tour', 'secondary compact') + btn('خروج', 'logout', 'secondary compact');
   const views = { dashboard, expenses, charges, covers, settings };
   view.innerHTML = views[activePage]();
+  const filter = view.querySelector('[data-admin-filter]');
+  if (filter) {
+    const refresh = () => {
+      admin.section = filter.elements.section.value;
+      admin.query = filter.elements.q.value;
+      admin.page = 0;
+      refreshAdmin();
+    };
+    filter.addEventListener('submit', event => { event.preventDefault(); refresh(); });
+    filter.elements.section.addEventListener('change', refresh);
+    refreshAdmin();
+  }
 }
 
 function heading(title, sub, actions = '') {
@@ -283,7 +295,10 @@ function settings() {
     rules: ['قواعد ثبت', 'سقف هزینه، فاکتور و تحویل روکش', 'expense'],
     accounts: ['حساب‌های سپیدار', 'حساب تنخواه، دسته‌های هزینه و کدینگ', 'folder'],
     centers: ['مراکز هزینه', 'تعریف مرکز و تخصیص به تنخواه', 'list'],
-    ...(isOwner() ? { people: ['همکاران', state.requests.length ? fm(state.requests.length) + ' درخواست در انتظار تأیید' : 'تعریف همکار و مدیریت درخواست‌ها', 'check'] } : {}),
+    ...(isOwner() ? {
+      people: ['همکاران', state.requests.length ? fm(state.requests.length) + ' درخواست در انتظار تأیید' : 'تعریف همکار و مدیریت درخواست‌ها', 'check'],
+      admin: ['مدیریت داده‌ها', 'ویرایش و حذف اطلاعات هر بخش', 'list'],
+    } : {}),
   };
   const requested = location.hash.split('/')[1];
   const active = Object.hasOwn(tabs, requested) ? requested : 'rules';
@@ -292,14 +307,167 @@ function settings() {
       '<a href="#settings/' + key + '"' + (key === active ? ' aria-current="page"' : '') +
       '><span class="settings-icon">' + icon(glyph) + '</span><span><strong>' + title +
       '</strong><small>' + description + '</small></span></a>').join('') + '</div>';
-  const panels = { rules: registrationRules, accounts: accountingSettings, centers: centersPanel, people: peopleSettings };
+  const panels = { rules: registrationRules, accounts: accountingSettings, centers: centersPanel, people: peopleSettings, admin: adminPanel };
   return '<div class="settings-page">' + heading('تنظیمات تنخواه زریال', '') + navigation +
     '<div class="settings-content">' + panels[active]() + '</div></div>';
+}
+
+const adminSections = {
+  expenses: 'هزینه‌ها',
+  charges: 'شارژها',
+  covers: 'روکش‌ها و اسناد',
+  withdrawals: 'برداشت‌ها',
+  attachments: 'ضمائم',
+  members: 'کاربران',
+  requests: 'درخواست‌های عضویت',
+  categories: 'دسته‌های هزینه',
+  centers: 'مراکز هزینه',
+  accounts: 'کدینگ سپیدار',
+  details: 'تفصیلی تنخواه‌دارها',
+};
+
+const adminNotice = {
+  expenses: 'هزینه و سابقه ویرایش آن حذف می‌شوند. برای هزینه‌های داخل روکش، ابتدا ردیف‌ها را با حذف همان روکش آزاد کنید.',
+  charges: 'حذف شارژ، مانده تنخواه را کاهش می‌دهد.',
+  covers: 'روکش و سند آن حذف می‌شوند و هزینه‌ها برای اصلاح آزاد می‌شوند. اگر خروجی را در سپیدار وارد کرده‌اید، سند سپیدار را هم بررسی کنید.',
+  withdrawals: 'برداشت و وضعیت برگشت وجه آن حذف می‌شوند.',
+  attachments: 'فایل از بایگانی حذف می‌شود. برای فایل‌های استفاده‌شده، ابتدا وابستگی را برطرف کنید.',
+  members: 'دسترسی کاربر قطع می‌شود. حساب دارای سابقه مالی غیرفعال می‌شود تا سوابق حفظ شوند.',
+  requests: 'درخواست ثبت‌نام حذف می‌شود و شخص می‌تواند دوباره درخواست بدهد.',
+  categories: 'دسته دارای سابقه غیرفعال می‌شود و سوابق آن حفظ می‌شوند.',
+  centers: 'مرکز دارای سابقه غیرفعال می‌شود و سوابق آن حفظ می‌شوند.',
+  accounts: 'حساب از فهرست فعال خارج می‌شود. حساب‌های دارای وابستگی باید ابتدا از تنظیمات جدا شوند.',
+  details: 'ارتباط این کد تفصیلی با تنخواه‌دار حذف می‌شود.',
+};
+
+const admin = { section: 'expenses', query: '', page: 0, items: [], turn: 0 };
+
+function adminPanel() {
+  const panel = section('مدیریت داده‌ها', '<div class="panel-body"><form data-admin-filter class="form-grid">' +
+    field('بخش', select('section', Object.entries(adminSections), admin.section)) +
+    '<div class="admin-search-field"><label for="admin-search">جست‌وجو</label><div class="actions admin-search">' +
+    input('q', admin.query, 'id="admin-search" type="search" maxlength="120" placeholder="نام، شرح یا کد"') +
+    '<button class="btn secondary" type="submit">جست‌وجو</button></div></div></form></div>' +
+    '<div data-admin-list aria-live="polite"></div>');
+  return '<div class="admin-pane">' + panel + '</div>';
+}
+
+function adminTitle(row) {
+  if (admin.section === 'covers') return 'روکش شماره ' + fm(coverNumber(row));
+  return row.name || row.description || row.reference || row.person || row.id;
+}
+
+function adminMeta(row) {
+  const pieces = [];
+  if (row.person) pieces.push(row.person);
+  if (row.date) pieces.push(days(row.date));
+  if (row.role) pieces.push(roles[row.role]);
+  if (row.status) pieces.push(statusLabels[row.status] || row.status);
+  if (row.state) pieces.push(statusLabels[row.state] || row.state);
+  if (row.code) pieces.push(row.code);
+  if (row.amount != null || row.total != null) pieces.push(fm(row.amount ?? row.total) + ' تومان');
+  if (row.voucher_no != null) pieces.push('سند ' + fm(row.voucher_no));
+  if (row.active != null) pieces.push(row.active ? 'فعال' : 'غیرفعال');
+  if (row.archived) pieces.push('بایگانی‌شده');
+  if (admin.section === 'members' || admin.section === 'requests') pieces.push(row.id);
+  return pieces.map(escape).join(' · ');
+}
+
+async function refreshAdmin() {
+  const target = view.querySelector('[data-admin-list]');
+  if (!target || !isOwner()) return;
+  const call = ++admin.turn;
+  target.innerHTML = '<p class="panel-body sub">در حال بارگیری…</p>';
+  const query = new URLSearchParams({ section: admin.section, q: admin.query, page: admin.page });
+  try {
+    const data = await api('admin/records?' + query);
+    if (call !== admin.turn || !target.isConnected) return;
+    if (!data.items.length && admin.page) {
+      admin.page--;
+      return refreshAdmin();
+    }
+    admin.items = data.items;
+    const records = data.items.map(row => {
+      const flags = 'data-id="' + escape(row.id) + '"';
+      const editable = admin.section !== 'requests';
+      const removable = row.role !== 'owner' && !row.archived;
+      const edit = editable ? btn(row.archived ? 'بازیابی' : 'ویرایش', 'admin-edit', 'secondary compact', '', flags) : '';
+      const remove = removable ? btn('حذف', 'admin-delete', 'danger compact', '', flags) : '';
+      const other = admin.section === 'covers' ? btn('مشاهده', 'show-cover', 'neutral compact', '', flags) +
+        (row.status === 'approved' ? btn('بازگشایی', 'admin-reopen', 'neutral compact', '', flags) : '') :
+        admin.section === 'attachments' ? evidenceLink({ key: row.id, name: row.name }, 'مشاهده') :
+        admin.section === 'requests' ? btn('تأیید عضویت', 'enrol', 'secondary compact', '', flags) : '';
+      return '<tr><td><strong>' + escape(adminTitle(row)) + '</strong><small class="sub">' + adminMeta(row) +
+        '</small></td><td><div class="actions">' + other + edit + remove + '</div></td></tr>';
+    }).join('');
+    target.innerHTML = (records ? table(['مورد','عملیات'], records) : '<p class="panel-body sub">موردی پیدا نشد.</p>') +
+      '<div class="actions admin-pagination">' +
+      (admin.page ? btn('قبلی', 'admin-page', 'secondary compact', '', 'data-id="' + (admin.page - 1) + '"') : '') +
+      (data.more ? btn('بعدی', 'admin-page', 'secondary compact', '', 'data-id="' + (admin.page + 1) + '"') : '') + '</div>';
+  } catch (error) {
+    if (call === admin.turn && target.isConnected) target.innerHTML = '<p class="panel-body callout alert">' + escape(error.message) + '</p>';
+  }
+}
+
+function adminConfirm(id, operation) {
+  const row = admin.items.find(item => item.id === id);
+  if (!row) return;
+  const reopen = operation === 'reopen';
+  const label = reopen ? 'بازگشایی روکش' : 'حذف مورد';
+  const note = reopen ? 'روکش به کارتابل بررسی برمی‌گردد و می‌توانید سند آن را دوباره تنظیم کنید. اگر سند قبلاً در سپیدار ثبت شده، آن را هم بررسی کنید.' :
+    adminNotice[admin.section];
+  showDialog(label, '<form data-form="admin-record" data-id="' + escape(id) + '" data-section="' + admin.section +
+    '" data-operation="' + operation + '"><p><b>' + escape(adminTitle(row)) + '</b></p><p class="callout alert">' + note +
+    '</p><label><input type="checkbox" name="confirm" required> تأیید ' + label + '</label>' + submitRow(label) + '</form>');
+}
+
+async function editAdminRecord(id) {
+  const row = admin.items.find(item => item.id === id);
+  if (!row) return;
+  switch (admin.section) {
+    case 'expenses': {
+      if (row.cover_id) throw new Error('این هزینه در روکش است. از بخش روکش‌ها، با حذف روکش ردیف‌ها را برای اصلاح آزاد کنید.');
+      if (row.state === 'void') throw new Error('این هزینه لغوشده است. می‌توانید آن را حذف کنید.');
+      const currentFund = row.custodian === state.target ? state : await api('state?fund=' + encodeURIComponent(row.custodian));
+      expenseForm(row, currentFund);
+      return;
+    }
+    case 'categories': categoryForm(row.id); return;
+    case 'details': fundDetailForm(row.id); return;
+    case 'accounts':
+      accounts = await api('catalog?all=1');
+      accountsLoaded = true;
+      accountForm(row.archived ? 'restore' : 'edit', row.level, row.code);
+      return;
+  }
+  const name = (label, key = 'name', length = 80) => field(label, input(key, row[key], 'maxlength="' + length + '" required'));
+  const description = field('شرح', area('description', row.description, admin.section === 'withdrawals'), '', true);
+  const active = '<label class="wide"><input type="checkbox" name="active"' + (row.active ? ' checked' : '') + '> فعال</label>';
+  const amount = field('مبلغ (تومان)', num('amount', row.amount));
+  const reference = name('شماره پیگیری', 'reference', 100);
+  const forms = {
+    charges: () => amount + field('تاریخ شارژ', dateInput(row.date)) +
+      field('روش پرداخت', select('method', Object.entries(pay), row.method)) + reference + description,
+    covers: () => field('شماره روکش', num('number', coverNumber(row))) +
+      (row.voucher_no ? field('شماره سند سپیدار', num('voucher_no', row.voucher_no)) +
+        field('تاریخ سند سپیدار', input('voucher_date', row.voucher_date, 'dir="ltr" required')) : ''),
+    withdrawals: () => amount + field('تاریخ برداشت', dateInput(row.date)) + reference +
+      (row.returned_at ? name('شماره پیگیری برگشت', 'returned_reference', 100) : '') + description +
+      field('جایگزینی فیش برداشت', '<input type="file" name="payment" accept="image/*,application/pdf">', '', true),
+    attachments: () => name('نام فایل', 'name', 180),
+    centers: () => name('نام مرکز هزینه', 'name', 120) + name('کد مرکز', 'code', 32) + active,
+    members: () => name('نام کاربر') + (row.role === 'owner' ? '' :
+      field('نقش', select('role', [['custodian','تنخواه‌دار'],['accountant','حسابدار']], row.role)) + active),
+  };
+  if (!Object.hasOwn(forms, admin.section)) return;
+  showDialog('ویرایش مورد', '<form data-form="admin-record" data-id="' + escape(id) + '" data-section="' + admin.section +
+    '" data-operation="edit"><div class="form-grid">' + forms[admin.section]() + '</div>' + submitRow('ذخیره تغییرات') + '</form>');
 }
 
 function registrationRules() {
   const config = state.config;
   return section('ثبت هزینه و مدارک', '<div class="panel-body"><form data-form="settings"><div class="form-grid">' +
+    (isOwner() ? field('نام شرکت', input('company', config.company, 'maxlength="100"'), '', true) : '') +
     field('سقف مبلغ هر هزینه (تومان)', num('ceiling', config.ceiling),
       'مبلغ هزینه باید کمتر از سقف باشد. صفر یعنی ثبت هزینه موقتاً بسته است.', true) +
     field('تا چه مبلغی فیش کافی است؟ (تومان)', num('receipt_only_limit', config.receipt_only_limit),
@@ -625,15 +793,16 @@ async function showExpenseHistory(row) {
     btn('بازگشت به جزئیات', 'show-expense', 'secondary', '', 'data-id="' + row.id + '"') + '</div>');
 }
 
-function expenseForm(row) {
+function expenseForm(row, scope = state) {
   const all = state.categories.filter(c => c.active || c.id === row?.category).map(c => [c.id, c.name]);
   const first = evidencePicker('payment', 'مدرک پرداخت',
     row?.payment_file ? 'مدرک قبلی محفوظ است. فایل جدید آن را جایگزین می‌کند.' : 'فیش، رسید انتقال یا رسید کارتخوان', icon);
   const second = evidencePicker('invoice', 'فاکتور',
     row?.invoice_files.length ? 'افزودن فایل جدید جایگزین فاکتورهای فعلی می‌شود.' : 'فاکتور دست‌نویس، چاپی، پیش‌فاکتور تأییدشده یا PDF', icon);
-  const available = availableCash() + (row?.amount || 0);
+  const available = scope.summary.charged - scope.summary.spent - scope.summary.personal + (row?.amount || 0);
   showDialog(row ? 'ویرایش هزینه' : 'ثبت هزینه', '<form data-form="expense" data-op="' + crypto.randomUUID() + '" data-existing="' +
     (row?.id || '') + '" data-rev="' + (row?.rev || '') + '" data-payment="' + Number(Boolean(row?.payment_file)) +
+    '" data-fund="' + escape(row?.custodian ?? scope.target) + '" data-waiver="' + escape(row?.invoice_waiver_limit ?? '') +
     '" data-invoices="' + Number(Boolean(row?.invoice_files.length)) + '"><div class="expense-balance">مانده قابل مصرف <b>' +
     fm(available) + ' تومان</b></div><div class="form-grid"><div class="wide expense-amount">' +
     field('مبلغ هزینه (تومان)', num('amount', row?.amount)) + '<p data-expense-rule aria-live="polite"></p></div>' +
@@ -665,6 +834,7 @@ function expenseForm(row) {
     else if (!canFinance() && amount >= ceiling) message = 'مبلغ باید کمتر از ' + fm(ceiling) + ' تومان باشد.';
     else if (!canFinance() && only) message = amount && amount > only ? 'برای این مبلغ فاکتور لازم است.' :
       'تا ' + fm(only) + ' تومان، فیش پرداخت کافی است.';
+    else if (isOwner() && row?.invoice_waiver_limit != null && amount <= row.invoice_waiver_limit) message = 'فیش برای این هزینه کافی است.';
     else if (amount) message = 'مدرک پرداخت و فاکتور را اضافه کنید.';
     if (amount && amount <= available && auto && available - amount < auto && (canFinance() || ceiling && amount < ceiling)) {
       message += ' پس از ثبت، روکش به کارتابل بررسی می‌رود.';
@@ -892,9 +1062,17 @@ document.addEventListener('click', async event => {
         accountsLoaded = false;
         await load();
         break;
+      case 'admin-edit': await editAdminRecord(id); break;
+      case 'admin-delete': adminConfirm(id, 'delete'); break;
+      case 'admin-reopen': adminConfirm(id, 'reopen'); break;
+      case 'admin-page':
+        admin.page = Number(id);
+        await refreshAdmin();
+        break;
       case 'enrol': {
-        const pending = state.requests.find(request => request.email === id);
-        if (pending) showDialog('تأیید ثبت‌نام', '<form data-form="enrol" data-id="' + escape(pending.email) +
+        const pending = state.requests.find(request => request.email === id) ??
+          (admin.section === 'requests' ? admin.items.find(item => item.id === id) : null);
+        if (pending) showDialog('تأیید ثبت‌نام', '<form data-form="enrol" data-id="' + escape(pending.email ?? pending.id) +
           '"><p>دسترسی «' + escape(roles[pending.role]) + '» برای <b>' + escape(pending.name) + '</b> فعال می‌شود.</p>' +
           submitRow('تأیید دسترسی') + '</form>');
         break;
@@ -986,9 +1164,10 @@ document.addEventListener('submit', async event => {
       }
       addEvidence(form, data, {
         paymentSaved: form.dataset.payment === '1', invoicesSaved: form.dataset.invoices === '1',
-        invoiceRequired: canFinance() || !amount || amount > state.config.receipt_only_limit,
+        invoiceRequired: (canFinance() || !amount || amount > state.config.receipt_only_limit) &&
+          !(isOwner() && form.dataset.waiver !== '' && amount <= Number(form.dataset.waiver)),
       });
-      data.set('fund', state.target);
+      data.set('fund', form.dataset.fund ?? state.target);
       data.set('id', form.dataset.op);
       data.set('existing', form.dataset.existing);
       data.set('rev', form.dataset.rev);
@@ -998,6 +1177,9 @@ document.addEventListener('submit', async event => {
       addEvidence(form, data, { paymentSaved: false, invoicesSaved: false, invoiceRequired: false });
       data.set('id', form.dataset.op);
       result = await api('withdrawal', data);
+    } else if (name === 'admin-record' && form.dataset.section === 'withdrawals' && data.get('payment')?.size) {
+      data.set('id', form.dataset.id);
+      result = await api('admin/withdrawal-evidence', data);
     } else if (name === 'catalog-account') {
       const { operation, original, level } = form.dataset;
       result = await api('catalog/account', {
@@ -1048,9 +1230,15 @@ document.addEventListener('submit', async event => {
         body.centers = data.getAll('center');
         if (!body.centers.length) throw new Error('حداقل یک مرکز انتخاب کنید.');
       }
+      if (name === 'admin-record') {
+        body.section = form.dataset.section;
+        body.operation = form.dataset.operation;
+        body.confirm = data.has('confirm');
+        body.active = data.has('active');
+      }
       if (name === 'category') body.active = data.has('active');
       if (name === 'cover') body.expenses = data.getAll('expense');
-      const paths = { 'ledger-link': 'detail', 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
+      const paths = { 'admin-record': 'admin/records', 'ledger-link': 'detail', 'withdrawal-return': 'withdrawal/return', 'assign-centers': 'centers/assign', 'center-off': 'centers', 'centers-off': 'centers' };
       result = name === 'enrol' ? await api('member/approve', { email: form.dataset.id }) : await api(paths[name] ?? name, body);
     }
     if (result?.xls_url) {
@@ -1063,8 +1251,9 @@ document.addEventListener('submit', async event => {
     }
     if (form.closest('dialog') && dialog.open) dialog.close();
     const closed = result?.closed ?? [];
+    const adminMessage = { edited: 'تغییرات ثبت شد.', deleted: 'مورد حذف شد.', disabled: 'مورد غیرفعال شد و سابقه آن حفظ شد.' }[result?.outcome];
     notify(closed.length === 1 ? 'روکش شماره ' + fm(closed[0].number) + ' برای حسابدار آماده شد.' :
-      closed.length > 1 ? fm(closed.length) + ' روکش برای حسابدار آماده شد.' : messages[name]);
+      closed.length > 1 ? fm(closed.length) + ' روکش برای حسابدار آماده شد.' : adminMessage ?? messages[name]);
     if (name === 'cover' || closed.length) location.hash = 'covers';
     await load();
     if (closed.length === 1) await showCover(closed[0].id);

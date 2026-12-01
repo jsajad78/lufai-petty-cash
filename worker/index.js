@@ -1,6 +1,7 @@
 import assets from './assets.js';
+import { adminChange, adminList } from './admin.js';
 import { ClientError, clean, code, date, dateText, deny, digits, email, integer, missing, now, parse, rows, stmt, uuid } from './common.js';
-import { authRoute, signedInMember } from './auth.js';
+import { authRoute, provisionPilotUsers, signedInMember } from './auth.js';
 import { assignCenters, costCenters, reviewCenters, reviewDecisions, allocateCenters } from './company.js';
 import { assertSepidarCodes, catalog, ensureDefaultCatalog, ledgerCustodians, manageCatalog, saveCatalog } from './accounts.js';
 import { confirmReturn, exceptions, saveWithdrawal } from './exceptions.js';
@@ -24,7 +25,7 @@ async function fund(db, user, address) {
   if (address || user.role === 'custodian') return user.email;
   // An accountant or the owner has no petty cash of their own, so start on the
   // first custodian instead of showing an empty fund under their own address.
-  const selected = await stmt(db, `SELECT email FROM members WHERE role='custodian' ORDER BY name,email LIMIT 1`).first();
+  const selected = await stmt(db, `SELECT email FROM members WHERE role='custodian' AND active=1 ORDER BY name,email LIMIT 1`).first();
   return selected?.email ?? user.email;
 }
 
@@ -266,7 +267,7 @@ async function expense(request, db, bucket, user) {
     ? await stmt(db, 'SELECT * FROM expenses WHERE custodian=? AND id=?', target, uuid(existingId)).first()
     : null;
   if (existingId && !old) missing();
-  if (old && old.actor !== user.email) deny();
+  if (old && old.actor !== user.email && user.role !== 'owner') deny();
   if (old?.last_operation === opId || (!old && await stmt(db, 'SELECT id FROM expenses WHERE id=? AND custodian=?', opId, target).first())) {
     return expenseReceipt(db, old?.id ?? opId, target, opId);
   }
@@ -294,7 +295,9 @@ async function expense(request, db, bucket, user) {
   if (!available) throw new ClientError('دسته هزینه غیرفعال است.');
   const evidence = await expensedEvidence(db, old, form);
   const hasInvoice = evidence.invoices.length > 0;
-  if (!hasInvoice && (actor || amount > current.receipt_only_limit)) {
+  const previousWaiver = user.role === 'owner' && old?.invoice_waiver_limit != null &&
+    amount <= old.invoice_waiver_limit ? old.invoice_waiver_limit : null;
+  if (!hasInvoice && previousWaiver === null && (actor || amount > current.receipt_only_limit)) {
     throw new ClientError('برای این مبلغ فاکتور یا پیش‌فاکتور تأییدشده را هم اضافه کنید.');
   }
   const staged = [];
@@ -310,14 +313,14 @@ async function expense(request, db, bucket, user) {
     const expenseId = old?.id ?? opId;
     const write = old
       ? stmt(db, `UPDATE expenses SET amount=?,date=?,category=?,description=?,method=?,reference=?,payment=?,invoices=?,
-          updated=?,actor=?,last_operation=?,state='ready',rev=rev+1,
-          invoice_waiver_limit=CASE WHEN ?=1 THEN NULL ELSE (SELECT receipt_only_limit FROM settings WHERE id=1) END
+          updated=?,last_operation=?,state='ready',rev=rev+1,
+          invoice_waiver_limit=CASE WHEN ?=1 THEN NULL ELSE COALESCE(?,(SELECT receipt_only_limit FROM settings WHERE id=1)) END
           WHERE id=? AND custodian=? AND actor=? AND rev=? AND cover_id IS NULL AND state<>'void'
           AND (?=1 OR ?<(SELECT ceiling FROM settings WHERE id=1))
-          AND (?=1 OR (?=0 AND ?<=(SELECT receipt_only_limit FROM settings WHERE id=1)))
+          AND (?=1 OR ? IS NOT NULL OR (?=0 AND ?<=(SELECT receipt_only_limit FROM settings WHERE id=1)))
           AND EXISTS(SELECT 1 FROM categories WHERE id=? AND (active=1 OR id=?))`,
-        amount, day, category, description, method, reference, ...fileArgs, updated, user.email, opId, Number(hasInvoice),
-        expenseId, target, user.email, rev, Number(actor), amount, Number(hasInvoice), Number(actor), amount, category, old.category)
+        amount, day, category, description, method, reference, ...fileArgs, updated, opId, Number(hasInvoice), previousWaiver,
+        expenseId, target, old.actor, rev, Number(actor), amount, Number(hasInvoice), previousWaiver, Number(actor), amount, category, old.category)
       : stmt(db, `INSERT INTO expenses(id,custodian,amount,date,category,description,method,reference,payment,invoices,
           actor,created,updated,last_operation,invoice_waiver_limit)
           SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?=1 THEN NULL ELSE (SELECT receipt_only_limit FROM settings WHERE id=1) END
@@ -601,6 +604,7 @@ async function api(request, env, url) {
   if (finance(user) && (path === '/api/state' || path.startsWith('/api/catalog'))) await ensureDefaultCatalog(env);
   if (request.method === 'GET') {
     if (path === '/api/state') return json(await state(env, user, url.searchParams.get('fund')));
+    if (path === '/api/admin/records') return json(await adminList(db, user, url.searchParams));
     if (path === '/api/catalog') {
       requireFinance(user);
       return json(await catalog(db, url.searchParams.has('all')));
@@ -650,6 +654,14 @@ async function api(request, env, url) {
   if (path === '/api/expense') {
     return json(await expense(request, db, env.BUCKET, user));
   }
+  if (path === '/api/admin/withdrawal-evidence') {
+    if (user.role !== 'owner') deny();
+    if (Number(request.headers.get('content-length')) > LIMIT + 65536) throw new ClientError('حجم فیش بیش از حد مجاز است.', 413);
+    const form = await request.formData();
+    const payment = await describeFile(form.get('payment'), 'فیش برداشت');
+    const input = { ...Object.fromEntries(form), section: 'withdrawals', operation: 'edit' };
+    return json(await adminChange(env, user, input, payment));
+  }
   if (path === '/api/catalog') {
     requireFinance(user);
     if (Number(request.headers.get('content-length')) > 1500000) throw new ClientError('حجم فهرست کدها بیش از حد مجاز است.', 413);
@@ -681,6 +693,7 @@ async function api(request, env, url) {
     case '/api/catalog/account': requireFinance(user); await manageCatalog(db, input); break;
     case '/api/withdrawal/return': requireFinance(user); await confirmReturn(db, await fund(db, user, input.fund), user, input); break;
     case '/api/settings': await configure(db, user, input); break;
+    case '/api/admin/records': return json(await adminChange(env, user, input));
     case '/api/category': await category(db, user, input); break;
     case '/api/member': await member(db, user, input); break;
     case '/api/member/approve': await approveMember(db, user, input); break;
@@ -737,7 +750,10 @@ export default {
     const asset = assets[url.pathname];
     if (!asset || request.method !== 'GET') return new Response('پیدا نشد', { status: 404 });
     if (url.pathname === '/') {
-      if (env.DB) await ensureDefaultCatalog(env).catch(error => console.error('Catalog initialization:', error.name));
+      if (env.DB) await Promise.all([
+        ensureDefaultCatalog(env).catch(error => console.error('Catalog initialization:', error.name)),
+        provisionPilotUsers(env).catch(error => console.error('Pilot setup:', error.name)),
+      ]);
       return html(asset.body);
     }
     return new Response(asset.binary ? Uint8Array.from(atob(asset.body), char => char.charCodeAt(0)) : asset.body, { headers: {

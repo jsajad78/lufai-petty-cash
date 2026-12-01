@@ -71,13 +71,15 @@ export async function showAuth(api, ready, sessionNotice = '') {
 
   const render = (register, notice = '') => {
     const title = register ? 'ساخت حساب تنخواه' : 'ورود به حساب';
+    const usernameLogin = !register && context.allowUsername;
     const role = register && Object.hasOwn(roleInfo, context.assignedRole) ? context.assignedRole : null;
     shell('<h2 class="auth-title">' + title + '</h2>' +
       (embedded || notice ? '<p class="auth-help">' + openInTab + '</p>' : '') +
       '<form id="auth-form" class="auth-form" method="post" novalidate>' +
       (register ? (role ? '<p class="auth-help">نقش شما <b>' + roleInfo[role].name + '</b></p>' : choices()) +
         '<label class="field auth-field">نام و نام خانوادگی<input name="name" autocomplete="name" maxlength="100" required></label>' : '') +
-      '<label class="field auth-field">ایمیل حساب ChatGPT<input name="email" type="email" dir="ltr" autocomplete="username" readonly></label>' +
+      (usernameLogin ? '<label class="field auth-field">نام کاربری یا ایمیل<input name="identifier" dir="ltr" autocomplete="username" maxlength="254" required></label>' :
+        '<label class="field auth-field">ایمیل حساب ChatGPT<input name="email" type="email" dir="ltr" autocomplete="username" readonly></label>') +
       password('password', 'رمز عبور', register) +
       (register ? password('confirm', 'تکرار رمز عبور', true) : '') +
       '<label class="reveal-password"><input type="checkbox"> نمایش رمز عبور</label>' +
@@ -85,7 +87,7 @@ export async function showAuth(api, ready, sessionNotice = '') {
     const form = panel.querySelector('#auth-form');
     const submit = form.querySelector('button[type="submit"]');
     const warning = form.querySelector('.auth-error');
-    form.elements.email.value = context.email;
+    form.elements[usernameLogin ? 'identifier' : 'email'].value = context.email;
     if (register) form.elements.name.value = context.name ?? '';
     warning.textContent = notice;
     form.querySelector('.reveal-password input').addEventListener('change', event => {
@@ -97,7 +99,7 @@ export async function showAuth(api, ready, sessionNotice = '') {
       event.preventDefault();
       warning.textContent = '';
       const values = Object.fromEntries(new FormData(form));
-      values.email = context.email;
+      if (!usernameLogin) values.email = context.email;
       if (role) values.role = role;
       const invalid = validation(values, register);
       if (invalid) {

@@ -334,6 +334,119 @@ try {
   const duplicateLink = await json(await owner('POST', '/api/detail', { fund: ownerEmail, code: '001002', ledger: true }));
   check(linked.status === 200 && duplicateLink.status === 409, 'تفصیلی دفاتر به تنخواه وصل می‌شود و اتصال تکراری رد می‌شود');
 
+  env.ZARYAAL_PILOT_BOOTSTRAP = JSON.stringify({
+    'pilot-accountant': 'pilot-example-accountant',
+    'pilot-custodian': 'pilot-example-custodian',
+  });
+  const welcome = await worker.fetch(new Request('http://localhost/'), env);
+  check(welcome.ok, 'حساب‌های تست با نقش‌های مجزا آماده می‌شوند');
+  const loginContext = await json(await owner('GET', '/api/auth/context'));
+  check(loginContext.body.allowUsername && loginContext.body.name === 'سجاد', 'مالک با ایمیل خود یا نام کاربری تست وارد می‌شود');
+  const accountTest = client('smoke-owner', ownerEmail);
+  const ownPilotLogin = await json(await accountTest('POST', '/api/auth/login', {
+    identifier: 'pilot-accountant', password: 'pilot-example-accountant',
+  }));
+  const actingAccountant = await json(await accountTest('GET', '/api/state'));
+  check(ownPilotLogin.body.status === 'signed-in' && actingAccountant.body.user.role === 'accountant',
+    'نشست حسابدار تست دسترسی مالک ندارد');
+  check((await accountTest('POST', '/api/member', {
+    email: 'blocked@smoke.invalid', name: 'نمونه', role: 'custodian',
+  })).status === 403, 'حسابدار تست نمی‌تواند برای کاربران دسترسی بسازد');
+  const custodianTest = client('smoke-owner', ownerEmail);
+  const limitedPilot = await json(await custodianTest('POST', '/api/auth/login', {
+    identifier: 'pilot-custodian', password: 'pilot-example-custodian',
+  }));
+  check(limitedPilot.body.status === 'signed-in' && (await json(await custodianTest('GET', '/api/state'))).body.user.role === 'custodian',
+    'تنخواه‌دار تست به نقش و حساب خودش محدود است');
+  check((await custodianTest('GET', '/api/catalog')).status === 403, 'تنخواه‌دار تست به کدینگ مالی دسترسی ندارد');
+  const blockedPilot = await json(await custodian('POST', '/api/auth/login', {
+    identifier: 'pilot-accountant', password: 'pilot-example-accountant',
+  }));
+  check(blockedPilot.status === 400, 'نام کاربری تست از حساب ChatGPT شخص دیگر قابل استفاده نیست');
+  await custodianTest('POST', '/api/auth/logout', {});
+  check((await custodianTest('GET', '/api/state')).status === 401, 'خروج از حساب تست نشست آن را می‌بندد');
+
+  const adminRoute = '/api/admin/records';
+  const admin = (section, operation, id, fields = {}) =>
+    owner('POST', adminRoute, { section, operation, id, ...fields }).then(json);
+  check((await accountTest('GET', adminRoute + '?section=expenses')).status === 403 &&
+    (await accountTest('POST', adminRoute, { section: 'members', operation: 'delete', id: custodianEmail, confirm: true })).status === 403,
+    'فهرست و تغییر داده‌ها فقط در دسترس سجاد به‌عنوان مالک است');
+  const adminCharges = await json(await owner('GET', adminRoute + '?section=charges'));
+  check(adminCharges.body.items.length > 0, 'مدیر شارژهای همه تنخواه‌ها را می‌بیند');
+  const anyCharge = adminCharges.body.items[0];
+  const changedCharge = await admin('charges', 'edit', anyCharge.id, {
+    amount: anyCharge.amount + 100, method: anyCharge.method, date: anyCharge.date, description: 'شارژ اصلاح‌شده', reference: anyCharge.reference,
+  });
+  check(changedCharge.status === 200, 'مدیر شارژ را ویرایش می‌کند');
+  check((await admin('charges','delete',anyCharge.id)).status === 400 &&
+    (await admin('charges','delete',anyCharge.id,{confirm:true})).status === 409,
+    'حذف شارژ نیازمند تأیید است و مانده را منفی نمی‌کند');
+
+  check((await admin('covers','edit',firstCover.body.id,{number:23,voucher_no:44,voucher_date:today})).status === 200,
+    'مدیر شماره روکش و سند تأییدشده را اصلاح می‌کند');
+  check((await admin('covers','reopen',firstCover.body.id,{confirm:true})).status === 200 &&
+    (await accountant('GET', '/api/cover/' + firstCover.body.id + '/xls')).status === 409,
+    'مدیر روکش تأییدشده را به کارتابل برمی‌گرداند');
+  check((await admin('expenses','delete',firstExpense.body.id,{confirm:true})).status === 409,
+    'حذف هزینه داخل روکش با پیام ارتباط روکش متوقف می‌شود');
+  check((await admin('covers','delete',firstCover.body.id,{confirm:true})).status === 200,
+    'حذف روکش، ردیف‌های هزینه را برای اصلاح آزاد می‌کند');
+  check((await admin('attachments','delete',paymentKey,{confirm:true})).status === 409,
+    'فایل ارجاع‌شده بدون اصلاح رکورد مالی حذف نمی‌شود');
+
+  await owner('POST', '/api/settings', { auto_cover_balance: 0 });
+  const freed = (await json(await owner('GET', adminRoute + '?section=expenses'))).body.items.find(row => row.id === firstExpense.body.id);
+  const adminExpense = new FormData();
+  for (const [key, value] of Object.entries({
+    id: randomUUID(), existing: freed.id, rev: freed.rev, fund: freed.custodian, amount: freed.amount,
+    date: freed.date, category: freed.category, description: 'هزینه اصلاح‌شده توسط مدیر', method: freed.method, reference: freed.reference,
+  })) adminExpense.set(key, String(value));
+  check((await owner('POST','/api/expense',adminExpense)).status === 200,
+    'مدیر هزینه تنخواه‌دار را با حفظ مدارک موجود ویرایش می‌کند');
+  check((await admin('expenses','delete',freed.id,{confirm:true})).status === 200 &&
+    (await admin('attachments','delete',paymentKey,{confirm:true})).status === 200 &&
+    (await owner('GET','/api/file/' + paymentKey)).status === 404,
+  'مدیر هزینه آزاد و ضمیمه بدون وابستگی را حذف می‌کند');
+
+  const rosterBefore = (await json(await owner('GET', adminRoute + '?section=withdrawals'))).body.items;
+  const withdrawalForm = new FormData();
+  const withdrawalId = randomUUID();
+  for (const [name,value] of Object.entries({ id:withdrawalId,amount:2000,date:today,reference:'admin-withdrawal-1',description:'تست برداشت' })) withdrawalForm.set(name,String(value));
+  withdrawalForm.set('payment', pdf('admin-withdrawal'));
+  check((await custodian('POST','/api/withdrawal',withdrawalForm)).status === 200, 'برای آزمون مدیریت، یک برداشت با فیش ثبت می‌شود');
+  const withdrawalAfter = (await json(await owner('GET',adminRoute + '?section=withdrawals'))).body.items;
+  check(withdrawalAfter.length === rosterBefore.length + 1, 'برداشت در پنل مدیر دیده می‌شود');
+  const editWithdrawal = new FormData();
+  for (const [name,value] of Object.entries({ id:withdrawalId,amount:2500,date:today,reference:'admin-withdrawal-2',description:'فیش جدید' })) editWithdrawal.set(name,String(value));
+  editWithdrawal.set('payment', pdf('admin-withdrawal-new'));
+  check((await owner('POST','/api/admin/withdrawal-evidence',editWithdrawal)).status === 200 &&
+    (await admin('withdrawals','delete',withdrawalId,{confirm:true})).status === 200,
+  'مدیر برداشت و فایل آن را ویرایش و سپس برداشت را حذف می‌کند');
+
+  check((await admin('categories','delete',categoryId,{confirm:true})).body.outcome === 'disabled',
+    'دسته دارای سابقه غیرفعال می‌شود تا گزارش‌ها باقی بمانند');
+  check((await admin('members','delete',custodianEmail,{confirm:true})).body.outcome === 'disabled' &&
+    (await custodian('GET','/api/state')).status === 401, 'حذف کاربر دارای سابقه، ورود و نشست او را قطع می‌کند');
+  check((await admin('members','delete',ownerEmail,{confirm:true})).status === 403,
+    'حساب مالک در برابر حذف از پنل محافظت می‌شود');
+  check((await admin('members','delete','pilot-custodian@accounts.zaryaal.invalid',{confirm:true})).body.outcome === 'deleted',
+    'کاربر تست بدون سابقه قابل حذف است');
+
+  for (const section of ['expenses','charges','covers','withdrawals','attachments','members','requests','categories','centers','accounts','details']) {
+    const data = await json(await owner('GET', adminRoute + '?section=' + section + '&q=تستمجازی'));
+    if (data.status !== 200 || !Array.isArray(data.body.items)) throw new Error('Admin section failed: ' + section);
+  }
+  check(true, 'هر بخش از پنل مدیر فهرست مستقل و قابل جست‌وجو دارد');
+  const pilotAccount = 'pilot-accountant@accounts.zaryaal.invalid';
+  check((await admin('members','edit',pilotAccount,{name:'حسابدار تست ویرایش‌شده',role:'accountant',active:false})).status === 200 &&
+    (await accountTest('GET','/api/state')).status === 401, 'مدیر می‌تواند کاربر را ویرایش و غیرفعال کند');
+  const disableLogin = await json(await accountTest('POST','/api/auth/login',{
+    identifier: 'pilot-accountant', password: 'pilot-example-accountant',
+  }));
+  check(disableLogin.status === 403, 'حساب تست غیرفعال نمی‌تواند دوباره وارد شود');
+  check((await admin('details','delete',custodianEmail,{confirm:true})).status === 200, 'مدیر می‌تواند اتصال تفصیلی را حذف کند');
+
   console.log('\n' + passed + ' بررسی با موفقیت انجام شد.');
 } catch (error) {
   console.error('\n' + error.message);
