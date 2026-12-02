@@ -176,7 +176,7 @@ cp server/.env.example .env
 docker compose up -d --build
 ```
 
-در تنظیم پیش‌فرض، اپ روی `127.0.0.1:8090` ارائه می‌شود و Compose پورت‌های ۸۰ و ۴۴۳ را اشغال نمی‌کند. دامنه را در reverse proxy فعلی با HTTPS به این پورت متصل کنید. نمونهٔ nginx در `server/nginx-petty.conf` است؛ گواهی HTTPS و DNS باید با محیط واقعی هماهنگ شوند.
+در تنظیم پیش‌فرض، اپ روی `127.0.0.1:8090` ارائه می‌شود و Compose پورت‌های ۸۰ و ۴۴۳ را اشغال نمی‌کند. دامنه را در reverse proxy فعلی با HTTPS به این پورت متصل کنید. نمونهٔ nginx در `server/nginx-petty.conf` است؛ گواهی HTTPS و DNS باید با محیط واقعی هماهنگ شوند. تنظیم واقعی petty.lufai.ir (Cloudflare Origin Rule روی پورت ۸۰۹۰) در `docs/deployment-runbook-fa.md` بخش ۵ آمده است.
 
 برای سروری که سرویس دیگری روی ۸۰ و ۴۴۳ ندارد، پروفایل Caddy قابل استفاده است:
 

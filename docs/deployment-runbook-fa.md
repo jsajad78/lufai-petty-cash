@@ -76,7 +76,36 @@ workflow انتشار از سه repository secret استفاده می‌کند: 
 
 ## ۵. انتشار رابط دامنه
 
-روی سرور موجود، commit تحویل را checkout کنید. فایل `.env` کنار compose باید شامل `APPS_SCRIPT_URL` واقعی پایان‌یافته به `/exec` باشد. `server/.env.example` الگوست و حاوی دسترسی واقعی نیست. پورت پیش‌فرض اختصاصی برنامه `127.0.0.1:8090` است؛ vhost موجود دامنه به آن متصل می‌شود.
+### استقرار فعلی petty.lufai.ir (وضعیت واقعی، ۲۰۲۶/۱۲/۰۲)
+
+| جزء | تنظیم واقعی |
+|---|---|
+| سرور | Ubuntu، مسیر `/opt/petty`، کنار سامانه دیگری که پورت ۸۰ را مستقیم در اختیار دارد |
+| کانتینر | `petty-app-1` با `restart: always` |
+| پورت | `docker-compose.override.yml` (خارج از git) پورت را `0.0.0.0:8090→8080` می‌کند؛ فایروال ufw پورت ۸۰۹۰ را باز دارد |
+| Cloudflare | رکورد A برای `petty` با Proxy روشن؛ **Origin Rule** «petty»: Hostname = petty.lufai.ir → Destination Port 8090؛ **Configuration Rule** «petty-ssl»: SSL = Flexible فقط برای همین host |
+| `.env` | فقط `APPS_SCRIPT_URL` (لینک `/exec`)؛ کلید مدل اینجا نیست |
+
+محتوای override روی سرور:
+
+```yaml
+services:
+  app:
+    ports: !override ["8090:8080"]
+```
+
+به‌روزرسانی نسخه روی همین سرور:
+
+```bash
+cd /opt/petty && git pull && docker compose up -d --build
+curl -s localhost:8090/healthz
+```
+
+ریسک باز: در حالت Flexible مسیر Cloudflare تا سرور رمز نشده است و پورت ۸۰۹۰ با IP سرور مستقیم در دسترس است. ارتقای پیشنهادی: Cloudflare Origin Certificate و TLS در سرور (Full strict)، و محدود کردن پورت ۸۰۹۰ به بازه‌های IP کلودفلر. هیچ‌کدام از این تغییرات نباید روی سامانهٔ دیگر همان سرور اثر بگذارد.
+
+### سرور بدون سامانهٔ دیگر
+
+فایل `.env` کنار compose باید شامل `APPS_SCRIPT_URL` واقعی پایان‌یافته به `/exec` باشد. `server/.env.example` الگوست. پورت پیش‌فرض بدون override، `127.0.0.1:8090` است و reverse proxy دامنه به آن متصل می‌شود.
 
 ```bash
 docker compose up -d --build app
