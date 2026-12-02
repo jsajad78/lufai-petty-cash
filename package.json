@@ -6,12 +6,13 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && node --test tests/*.test.mjs",
-    "dev": "node scripts/build.mjs && node tests/dev-server.mjs",
+    "dev": "node scripts/build.mjs && node server/vendor.mjs && node tests/dev-server.mjs",
     "push:gas": "node scripts/build.mjs && clasp push -f"
   },
   "devDependencies": {
     "esbuild": "0.24.2",
+    "pdfjs-dist": "6.5.438",
     "vazirmatn": "33.0.3",
-    "xlsx": "0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   }
 }

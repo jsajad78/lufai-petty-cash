@@ -27,7 +27,7 @@ function setup() {
   SEED_USERS.forEach(function (x) {
     if (userBy_(x[0])) return;
     var u = { username: x[0], name: x[1], role: x[2], detailCode: x[3], active: true, created: new Date().toISOString() };
-    var pass = x[0] === 'admin' ? 'admin' : randomPassword_();
+    var pass = randomPassword_();
     setPassword_(u, pass, true);
     issued.push([x[0], x[1], x[2], pass]);
   });

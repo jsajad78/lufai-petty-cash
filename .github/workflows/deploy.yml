@@ -1,27 +1,53 @@
-# Pushes apps-script/ to your Apps Script project and updates the live web app on every push to main.
-# Needs repository secrets: CLASPRC_JSON (content of ~/.clasprc.json after `clasp login`),
-# SCRIPT_ID (Apps Script ▸ Project Settings ▸ Script ID), DEPLOYMENT_ID (Deploy ▸ Manage deployments).
-# Without these secrets the job is skipped; you can always deploy by hand (see README).
+# Updates the existing Apps Script deployment. The self-hosted frontend is deployed separately.
+# Missing configuration must fail visibly; a green skipped job is not a deployment.
 name: deploy
 on:
   push: { branches: [main] }
   workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: apps-script-production
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    env:
-      HAS_SECRETS: ${{ secrets.CLASPRC_JSON != '' && secrets.SCRIPT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
-        if: env.HAS_SECRETS == 'true'
       - uses: actions/setup-node@v4
-        if: env.HAS_SECRETS == 'true'
         with: { node-version: 22 }
-      - if: env.HAS_SECRETS == 'true'
+      - run: npm ci
+      - run: npm test
+      - name: Verify generated files
+        run: git diff --exit-code apps-script/Rules.gs apps-script/Index.html
+      - name: Prepare deployment credentials
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          SCRIPT_ID: ${{ secrets.SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
         run: |
-          npm ci && npm test
-          npm i -g @google/clasp@2.4.2
-          echo '${{ secrets.CLASPRC_JSON }}' > ~/.clasprc.json
-          echo '{"scriptId":"${{ secrets.SCRIPT_ID }}","rootDir":"apps-script"}' > .clasp.json
-          clasp push -f
-          if [ -n "${{ secrets.DEPLOYMENT_ID }}" ]; then clasp deploy -i "${{ secrets.DEPLOYMENT_ID }}" -d "github ${GITHUB_SHA::7}"; fi
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          required = ('CLASPRC_JSON', 'SCRIPT_ID', 'DEPLOYMENT_ID')
+          missing = [key for key in required if not os.environ.get(key)]
+          if missing:
+              raise SystemExit('Deployment not configured. Missing repository secrets: ' + ', '.join(missing))
+          credentials = json.loads(os.environ['CLASPRC_JSON'])
+          if not isinstance(credentials, dict):
+              raise SystemExit('CLASPRC_JSON must contain a JSON object.')
+          target = Path.home() / '.clasprc.json'
+          target.write_text(json.dumps(credentials), encoding='utf-8')
+          target.chmod(0o600)
+          Path('.clasp.json').write_text(json.dumps({'scriptId': os.environ['SCRIPT_ID'], 'rootDir': 'apps-script'}), encoding='utf-8')
+          PY
+      - name: Update the existing Apps Script web app
+        env:
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
+        run: |
+          npm install --global @google/clasp@2.4.2
+          clasp push --force
+          clasp deploy --deploymentId "$DEPLOYMENT_ID" --description "github $GITHUB_SHA"
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" .clasp.json

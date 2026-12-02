@@ -2,6 +2,7 @@ import { state, connect, onChange, login, logout } from './store.js';
 import { ui, $, $$, esc, me, role, can, ROLE_NAME, memberName, toast, modal } from './core.js';
 import { renderAgent, refreshAgentSide } from './chat.js';
 import { renderExpenses, renderCovers, renderArchive, renderCharges, renderSettings, renderMembers, openExpense } from './views.js';
+import { renderLedger } from './ledger-view.js';
 import { renderLogin, renderChangePassword } from './login.js';
 
 export const LOGO = document.querySelector('.brand img')?.getAttribute('src') || 'brand/lufai-official.webp';
@@ -9,6 +10,7 @@ const ICON = {
   agent: '<path d="M4 5h16v11H8l-4 4z"/><path d="M8 9h8M8 12h5"/>',
   expenses: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
   covers: '<path d="M4 4h16v6H4zM4 14h16v6H4z"/>',
+  ledger: '<path d="M4 3h16v18H4zM8 7h8M8 12h8M8 17h8"/>',
   charges: '<path d="M3 7h18v12H3z"/><path d="M3 11h18M7 15h3"/>',
   archive: '<path d="M3 4h18v4H3zM5 8v12h14V8"/><path d="M10 12h4"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
@@ -16,9 +18,9 @@ const ICON = {
 };
 const NAV = [
   ['agent', 'دستیار', 'chat'], ['expenses', 'هزینه‌ها', 'balance'], ['covers', 'روکش‌ها', 'archive'], ['charges', 'شارژ', 'balance'],
-  ['archive', 'بایگانی', 'archive'], ['settings', 'قوانین و کدینگ', 'settings'], ['members', 'اعضا', 'members'],
+  ['ledger', 'گردش و مانده‌ها', 'balance'], ['archive', 'بایگانی', 'archive'], ['settings', 'قوانین و کدینگ', 'settings'], ['members', 'اعضا', 'members'],
 ];
-const VIEWS = { agent: renderAgent, expenses: renderExpenses, covers: renderCovers, charges: renderCharges, archive: renderArchive, settings: renderSettings, members: renderMembers };
+const VIEWS = { ledger:renderLedger, agent: renderAgent, expenses: renderExpenses, covers: renderCovers, charges: renderCharges, archive: renderArchive, settings: renderSettings, members: renderMembers };
 
 let lastView = null, pending = false;
 function shell() {
@@ -39,7 +41,7 @@ function shell() {
   $('#chpw').onclick = () => { ui.changePw = true; render(true); };
 }
 // A new sign-in starts clean: no conversation, filters or selections from the previous user.
-function resetUi() { Object.assign(ui, { view: 'agent', chat: [], fund: null, coverId: null, catDraft: null, decisions: null, composer: '', fundQ: '', chargeQ: '', memberQ: '', changePw: false, filter: { status: '', q: '' } }); }
+function resetUi() { Object.assign(ui, { view: 'agent', chat: [], fund: null, coverId: null, catDraft: null, settingsDraft:null, ledgerImport:null, ledgerFund:null, chargeRequestIds:{}, decisions: null, composer: '', fundQ: '', chargeQ: '', memberQ: '', changePw: false, filter: { status: '', q: '' } }); }
 const badge = n => n ? `<em class="badge">${n.toLocaleString('fa-IR')}</em>` : '';
 function needCount() {
   const ids = can('allFunds') ? null : [me()?.id];
@@ -64,6 +66,7 @@ function render(force = false) {
 
 document.addEventListener('focusout', () => setTimeout(() => { if (pending && !(document.activeElement && $('#view').contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) { pending = false; render(); } }, 50));
 $('#modal').addEventListener('close', () => { if (pending) { pending = false; render(); } });
+addEventListener('lufai:logout', () => { resetUi(); $('#modal')?.close(); });
 addEventListener('lufai:render', () => render(true));
 addEventListener('lufai:expense', e => openExpense(e.detail));
 let raf; onChange(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => render()); });

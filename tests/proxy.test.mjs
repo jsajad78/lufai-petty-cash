@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { createRuntime } from './gas-mock.mjs';
+import { existsSync } from 'node:fs';
 
 test('server forwards /api through the Apps Script redirect and serves a self-contained page', async () => {
   const rt = createRuntime(); rt.setup();
@@ -29,7 +30,8 @@ test('server forwards /api through the Apps Script redirect and serves a self-co
   const base = `http://127.0.0.1:${app.address().port}`;
   const api = body => fetch(base + '/api', { method: 'POST', body: JSON.stringify(body) }).then(r => r.json());
   try {
-    const login = await api({ action: 'login', payload: { username: 'admin', password: 'admin' } });
+    const initial = rt.sheetRows('رمزهای اولیه').find(r => r[0] === 'admin')[3];
+    const login = await api({ action: 'login', payload: { username: 'admin', password: initial } });
     assert.equal(login.ok, true, login.error);
     const st = await api({ action: 'state', payload: {}, token: login.data.token });
     assert.equal(st.ok, true); assert.equal(st.data.me.username, 'admin');
@@ -38,7 +40,10 @@ test('server forwards /api through the Apps Script redirect and serves a self-co
     assert.equal((await fetch(base + '/api', { method: 'POST', body: 'x' })).status, 400);
     const raw = path => new Promise((ok, bad) => request({ host: '127.0.0.1', port: app.address().port, path }, r => { let b = ''; r.on('data', c => b += c); r.on('end', () => ok({ status: r.statusCode, body: b })); }).on('error', bad).end());
     for (const p of ['/vendor/../server.mjs', '/vendor/%2e%2e/server.mjs', '/vendor/..%2fserver.mjs']) assert.doesNotMatch((await raw(p)).body, /createServer/, p);
-    assert.equal((await raw('/vendor/vazirmatn.css')).status, 404, 'vendor files exist only in the Docker image');
+    const font = await raw('/vendor/vazirmatn.css');
+    if (existsSync(new URL('../server/vendor/vazirmatn.css', import.meta.url))) {
+      assert.equal(font.status, 200); assert.match(font.body, /@font-face/);
+    } else assert.equal(font.status, 404, 'missing local vendor assets must not return the application page');
     assert.doesNotMatch(await fetch(base + '/vendor/../server.mjs').then(r => r.text()), /createServer/);
     const page = await fetch(base + '/anything').then(r => r.text());
     assert.match(page, /LUFAI_API_URL = '\/api'/);
