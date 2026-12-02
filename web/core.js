@@ -54,7 +54,8 @@ export function fundData(fid) {
 export const unit = () => 'rial';
 export const fm = rial => money(rial || 0, unit());
 export const fmPlain = rial => ((unit() === 'toman' ? Math.round((rial || 0) / 10) : rial || 0)).toLocaleString('fa-IR');
-export const toRial = v => { const n = Number(String(v ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٬,\s]/g, '')); const amount=unit()==='toman'?n*10:n; return Number.isSafeInteger(amount) && amount > 0 ? amount : 0; };
+// Plain digits only ('1e7', '0x10', '12.5' rial are refused, never reinterpreted); toman allows one exact decimal digit.
+export const toRial = v => { const s = String(v ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٬,\s]/g, ''); const toman = unit() === 'toman'; if (!(toman ? /^\d+(?:\.\d)?$/ : /^\d+$/).test(s)) return 0; const amount = toman ? Number(s.replace('.', '')) * (s.includes('.') ? 1 : 10) : Number(s); return Number.isSafeInteger(amount) && amount > 0 ? amount : 0; };
 export const unitLabel = () => unit() === 'toman' ? 'تومان' : 'ریال';
 export const catName = id => state.categories.find(c => c.id === id)?.name || '—';
 

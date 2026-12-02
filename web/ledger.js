@@ -135,6 +135,8 @@ export function prepareHistoricalImport({ rows, mapping, source, detailMap = {},
     if (!kind) issue(sourceRow, 'kind', 'نوع ردیف شناخته نشد؛ گردش، افتتاحیه، اختتامیه یا جمع را مشخص کنید.');
     if (!date) issue(sourceRow, 'date', 'تاریخ معتبر نیست یا تقویم فایل درست انتخاب نشده است.');
     if (source.from && date && date < source.from || source.to && date && date > source.to) issue(sourceRow, 'coverage', 'تاریخ ردیف بیرون از بازهٔ اعلام‌شدهٔ فایل است.');
+    // Line identities are scoped by fiscal year; a row from another year would be keyed (and later deduped) under the wrong year.
+    if (source.fiscalYear && date && date.slice(0, 4) !== ledgerText(source.fiscalYear)) issue(sourceRow, 'fiscal_year', 'تاریخ ردیف در سال مالی اعلام‌شده نیست؛ دفتر هر سال را جدا وارد کنید.');
     if (!/^\d{3,20}$/.test(accountCode)) issue(sourceRow, 'account', 'کد معین خالی یا نامعتبر است.');
     if (!/^\d{1,20}$/.test(detailCode)) issue(sourceRow, 'detail', 'کد تفصیلی خالی یا نامعتبر است.');
     if (!custodian) issue(sourceRow, 'custodian', 'تفصیلی به تنخواه‌دار نگاشت نشده است.');

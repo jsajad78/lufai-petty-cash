@@ -374,8 +374,10 @@ function setVoucherNo_(u, p) {
   if (!c || c.status !== 'approved') throw new Error('روکش تأییدشده پیدا نشد.');
   if (c.posted) throw new Error('سند ثبت‌شده قفل است.');
   var no = String(p.no || '').replace(/[۰-۹]/g, function(d){return '۰۱۲۳۴۵۶۷۸۹'.indexOf(d);}).trim();
-  if (!/^\d{1,20}$/.test(no)) throw new Error('شماره سند سپیدار باید عدد معتبر باشد.');
-  if (rows_('Covers').some(function(x){return x.id !== c.id && x.voucher && x.voucher.no === no && x.voucher.date.slice(0,4) === c.voucher.date.slice(0,4);})) throw new Error('این شماره سند در همین سال مالی استفاده شده است.');
+  // Same limits as the xls export: a positive integer that Excel stores exactly. Leading zeros do not make a new number.
+  if (!/^\d{1,15}$/.test(no) || Number(no) <= 0) throw new Error('شماره سند سپیدار باید عدد صحیح مثبت (حداکثر ۱۵ رقم) باشد.');
+  no = String(Number(no));
+  if (rows_('Covers').some(function(x){return x.id !== c.id && x.voucher && x.voucher.no && Number(x.voucher.no) === Number(no) && x.voucher.date.slice(0,4) === c.voucher.date.slice(0,4);})) throw new Error('این شماره سند در همین سال مالی استفاده شده است.');
   c.voucher.no = no;
   c.history = c.history.concat([stamp_(u, 'شماره سند سپیدار ' + c.voucher.no)]);
   put_('Covers', clean_(c));

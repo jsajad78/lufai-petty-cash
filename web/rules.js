@@ -212,16 +212,20 @@ export function parseAmount(text) {
   if (!m) return null;
   const unit = m[2] === 'ریال' ? 1 : 10;
   const toks = m[1].split(/\s+/).filter(t => t !== 'و');
-  let total = 0, part = 0, used = false;
+  // Exact decimal arithmetic: a value is n / 10^d with integer n, so '2.01 میلیون' is never lost to binary floats.
+  const dec = t => { const [w, f = ''] = t.split('.'); return { n: Number(w + f), d: 10 ** f.length }; };
+  const add = (a, b) => { const d = Math.max(a.d, b.d); return { n: a.n * (d / a.d) + b.n * (d / b.d), d }; };
+  const times = (a, k) => (a.n * k) % a.d === 0 ? { n: (a.n * k) / a.d, d: 1 } : { n: NaN, d: 1 };
+  let total = { n: 0, d: 1 }, part = { n: 0, d: 1 }, used = false;
   for (const t of toks) {
-    if (/^\d+(\.\d+)?$/.test(t)) { part += Number(t); used = true; }
-    else if (t in W) { part += W[t]; used = true; }
-    else if (SC[t]) { total += (part || 1) * SC[t]; part = 0; used = true; }
-    else { total = 0; part = 0; used = false; }
+    if (/^\d+(\.\d+)?$/.test(t)) { part = add(part, dec(t)); used = true; }
+    else if (t in W) { part = add(part, { n: W[t], d: 1 }); used = true; }
+    else if (SC[t]) { total = add(total, times(part.n ? part : { n: 1, d: 1 }, SC[t])); part = { n: 0, d: 1 }; used = true; }
+    else { total = { n: 0, d: 1 }; part = { n: 0, d: 1 }; used = false; }
   }
-  const amount = total + part;
+  const amount = add(total, part);
   // Small colloquial '50 toman' often means 50 thousand: ask, do not guess.
-  if (unit === 10 && amount < 1000 && !toks.some(t => SC[t])) return null;
-  const v = amount * unit;
+  if (unit === 10 && amount.n < 1000 * amount.d && !toks.some(t => SC[t])) return null;
+  const v = times(amount, unit).n;
   return used && isInt(v) ? v : null;
 }

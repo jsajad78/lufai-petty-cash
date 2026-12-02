@@ -152,3 +152,32 @@ test('different annual openings cannot silently be summed into one historical cl
  assert.throws(()=>reconcileHistoricalLedger(records),/سال/);
  const current=reconcileHistoricalLedger(records,{fiscalYear:'1405'});assert.equal(current.opening,900);assert.equal(current.closing,800);
 });
+
+// Sepidar line identities are scoped by fiscal year: a prior-year row must not be keyed under the declared year,
+// otherwise re-importing that year's own ledger later double-counts it with only a soft warning.
+test('historical import blocks rows outside the declared fiscal year', () => {
+  const prior=[...line('1',100)];prior[0]='1404/12/28';
+  const preview=prepareHistoricalImport({rows:[header,prior,line('2',200)],mapping,source,detailMap});
+  assert.equal(preview.canCommit,false);
+  assert.ok(preview.exceptions.some(e=>e.code==='fiscal_year'&&e.blocking&&e.sourceRow===2));
+  assert.equal(preview.controls.invalidRows,1); assert.equal(preview.controls.unaccountedRows,0);
+  assert.equal(prepareHistoricalImport({rows:[header,prior],mapping,source:{...source,fiscalYear:'1404'},detailMap}).canCommit,true);
+});
+
+// Decimal amounts are exact: binary floats must not make a valid amount unparseable.
+test('decimal spoken amounts convert exactly to integer rial', () => {
+  assert.equal(parseAmount('2.01 میلیون ریال'),2010000);
+  assert.equal(parseAmount('1.07 میلیارد ریال'),1070000000);
+  assert.equal(parseAmount('2.03 هزار تومان'),20300);
+  assert.equal(parseAmount('12.345 میلیون تومان'),123450000);
+  assert.equal(parseAmount('2.5 تومان'),null);
+  assert.equal(parseAmount('1.5 ریال'),null);
+  assert.equal(parseAmount('0.0001 هزار ریال'),null);
+});
+
+// Charge and expense form inputs: no exponent/hex/fraction reinterpretation of rial amounts.
+test('rial form input accepts plain integer digits only', async () => {
+  const { toRial } = await import('../web/core.js');
+  assert.equal(toRial('1e7'),0); assert.equal(toRial('0x10'),0); assert.equal(toRial('12.5'),0);
+  assert.equal(toRial('1,000,000'),1000000); assert.equal(toRial('۲۵۰۰۰'),25000);
+});
