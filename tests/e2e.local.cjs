@@ -1,5 +1,6 @@
 // Browser walkthrough against `npm run dev` (needs Playwright; not part of CI).
 const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
 const BASE = process.env.BASE || 'http://localhost:8080';
 (async () => {
   const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true }); const p = await ctx.newPage();
@@ -12,7 +13,7 @@ const BASE = process.env.BASE || 'http://localhost:8080';
   const send = async t => { await p.fill('#msg', t); await p.click('#send'); await p.waitForTimeout(900); };
 
   await p.goto(BASE); await p.waitForTimeout(500); await shot('01-login');
-  await login('admin', 'wrong'); console.log('wrong pw msg:', await p.textContent('#le'));
+  await login('admin', 'wrong'); assert.match(await p.textContent('#le'), /اشتباه/);
   const adminP = await pw('admin'); await login('admin', adminP); await shot('02-forced-change'); await change(adminP, 'Admin-12345'); await shot('03-admin-home'); await logout();
 
   const accP = await pw('bagherzadeh'); await login('bagherzadeh', accP); await change(accP, 'Bagher-12345');
@@ -31,10 +32,11 @@ const BASE = process.env.BASE || 'http://localhost:8080';
   await p.click('#ok'); await p.waitForTimeout(300); await p.click('#modal [data-x="1"]'); await p.waitForTimeout(900); await shot('11-approved');
   await p.fill('#vno','900001'); await p.click('#saveNo'); await p.waitForTimeout(500);
   const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 5000 }).catch(() => null), p.click('#xls')]);
-  console.log('download:', dl && dl.suggestedFilename());
+  assert.match(dl?.suggestedFilename() || '', /^sepidar-voucher-.+\.xls$/);
   await logout();
   await login('admin', 'Admin-12345'); await p.click('.nav-i[data-v=members]'); await p.waitForTimeout(300); await shot('12-members');
   await p.click('[data-reset="tati"]'); await p.click('#modal [data-x="1"]'); await p.waitForTimeout(500); await shot('13-temp-pass');
-  console.log('ERRORS', errs);
+  assert.deepEqual(errs, []);
   await b.close();
-})();
+  console.log('PASS local walkthrough: login, forced change, rules, charge, chat expense, image expense, cover, review, approve, xls, member reset; no console errors.');
+})().catch(e => { console.error(e); process.exit(1); });

@@ -1,6 +1,6 @@
 // The agent workspace: conversation, photo intake, draft cards the person confirms.
 import { state, upload, mutate } from './store.js';
-import { ui, $, $$, esc, me, role, can, ROLE_NAME, activeFundId, findCustodianIn, fundData, memberName, custodians, fm, fmPlain, toRial, unitLabel,
+import { ui, $, $$, esc, ltrCodes, me, role, can, ROLE_NAME, activeFundId, findCustodianIn, fundData, memberName, custodians, fm, fmPlain, toRial, unitLabel,
   check, agentCtx, toast, prettyJ, todayJ, fileThumb, hydrateThumbs, openFile, catName } from './core.js';
 import { think, aiReady } from './agent.js';
 import { saveExpense, submitCover, coverCandidates, recordCharge, deleteExpense } from './actions.js';
@@ -105,7 +105,7 @@ export function refreshAgentSide() {
   } else if (can('allFunds')) html += '<div class="alert">هنوز تنخواه‌داری تعریف نشده. از «اعضا» اضافه کنید.</div>';
   if (can('review')) {
     const q = state.covers.filter(c => c.status === 'submitted');
-    html += `<div class="side-box"><h4>کارتابل روکش <span class="count">${q.length}</span></h4>${q.slice(0, 5).map(c => `<button class="mini-row" data-cover="${esc(c.id)}"><span>${esc(memberName(c.custodian))} · ${esc(c.no)}</span><b>${esc(fm(c.total))}</b></button>`).join('') || '<p class="muted">روکشی در انتظار نیست.</p>'}</div>`;
+    html += `<div class="side-box"><h4>کارتابل روکش <span class="count">${q.length}</span></h4>${q.slice(0, 5).map(c => `<button class="mini-row" data-cover="${esc(c.id)}"><span>${esc(memberName(c.custodian))} · ${esc(ltrCodes(c.no))}</span><b>${esc(fm(c.total))}</b></button>`).join('') || '<p class="muted">روکشی در انتظار نیست.</p>'}</div>`;
   }
   html += `<div class="side-box rules"><h4>قوانین فعال</h4><ul><li>سقف تنخواه: <b>${esc(fm(s.ceiling))}</b></li><li>بدون فاکتور تا: <b>${esc(fm(s.noInvoiceLimit))}</b></li><li>معاف از مدرک: ${esc(state.categories.filter(c => c.exempt && c.active !== false).map(c => c.name).join('، ') || '—')}</li>${s.slipRequired ? '<li>پرداخت غیرنقدی بالای حد: فیش لازم</li>' : ''}</ul></div>`;
   side.innerHTML = html;
@@ -178,7 +178,7 @@ function balanceCard() {
 
 function coverCard(c) {
   const fid = c.fid || activeFundId();
-  if (c.done) return `<div class="saved"><b>روکش ${esc(c.done.no)} ارسال شد</b> · ${esc(fm(c.done.total))} · ${c.done.items.length.toLocaleString('fa-IR')} قلم${c.done.skipped ? ` · ${c.done.skipped.toLocaleString('fa-IR')} قلم بدون مدرک کنار ماند` : ''}</div>`;
+  if (c.done) return `<div class="saved"><b>روکش ${esc(ltrCodes(c.done.no))} ارسال شد</b> · ${esc(fm(c.done.total))} · ${c.done.items.length.toLocaleString('fa-IR')} قلم${c.done.skipped ? ` · ${c.done.skipped.toLocaleString('fa-IR')} قلم بدون مدرک کنار ماند` : ''}</div>`;
   const items = coverCandidates(fid, c.from, c.to), ready = items.filter(i => i.check.status === 'ready');
   return `<div class="draft"><div class="draft-h"><b>روکش بازه‌ای</b><small>${esc(memberName(fid))}</small></div>
     <div class="grid2"><label>از<input data-r="from" value="${esc(c.from)}" dir="ltr"></label><label>تا<input data-r="to" value="${esc(c.to)}" dir="ltr"></label></div>
@@ -225,10 +225,15 @@ function wireOne(el, c, redraw) {
   el.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
   el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => globalThis.dispatchEvent(new CustomEvent('lufai:expense', { detail: b.dataset.exp })));
   if (c.type === 'expense' && !c.saved) {
+    // A field's change event fires on the same press that hits a card button; redrawing then would
+    // replace the button under the pointer and swallow the click. Update the draft, redraw after the press.
+    el.onpointerdown = e => { c.pressing = Boolean(e.target.closest('[data-act]')); };
+    el.onpointerup = () => setTimeout(() => { c.pressing = false; if (c.stale && !c.saving && !c.saved && !c.dropped) { c.stale = false; redraw(); } });
     el.querySelectorAll('[data-f]').forEach(inp => inp.onchange = () => {
       const f = inp.dataset.f, v = inp.value;
       c.draft[f] = f === 'amount' ? toRial(v) : f === 'date' ? (parseJ(v) || v) : v;
       if (f === 'categoryId' && c.draft.ai) c.draft.ai = { ...c.draft.ai, confidence: 1, overridden: true };
+      if (c.pressing) { c.stale = true; return; }
       redraw();
     });
     el.querySelectorAll('[data-att]').forEach(s => s.onchange = () => { c.draft.att[+s.dataset.att].kind = s.value; redraw(); });
@@ -236,9 +241,11 @@ function wireOne(el, c, redraw) {
     if (add) add.onchange = async () => { const files = [...add.files]; for (const f of files) { try { const u = await upload(f); c.draft.att.push({ ...u, kind: c.draft.att.some(a => a.kind === 'invoice') ? 'slip' : 'invoice' }); } catch (e) { toast(e.message, 'bad'); } } redraw(); };
     el.querySelector('[data-act="drop"]').onclick = () => { c.saved = false; c.dropped = true; el.remove(); };
     el.querySelector('[data-act="save"]').onclick = async event => {
-      if (c.saving) return; c.saving = true; event.currentTarget.disabled = true;
+      if (c.saving) return;
+      const d = c.draft, fresh = check(c.fid || activeFundId(), { ...d, invoices: d.att.filter(a => a.kind === 'invoice'), slips: d.att.filter(a => a.kind === 'slip') });
+      if (fresh.blocks.length || !state.settings.rulesConfirmed) { c.stale = false; redraw(); return toast(fresh.blocks[0] || 'قوانین تنخواه هنوز فعال نشده است.', 'bad'); }
+      c.saving = true; c.stale = false; event.currentTarget.disabled = true;
       try {
-        const d = c.draft;
         const res = await saveExpense({ ...d, invoices: d.att.filter(a => a.kind === 'invoice').map(strip), slips: d.att.filter(a => a.kind === 'slip').map(strip) }, c.fid || activeFundId(), c.requestId);
         c.saved = true; c.status = res.status; redraw(); refreshAgentSide();
         toast(res.status === 'ready' ? 'هزینه ثبت شد و آمادهٔ روکش است.' : 'هزینه ثبت شد؛ مدرک را تکمیل کنید.', 'ok');

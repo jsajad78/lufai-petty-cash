@@ -97,7 +97,7 @@ table.mini td,table.mini th{padding:6px 8px;font-size:13px}tr.dim{opacity:.55}tr
 .count{background:var(--warm);color:#fff;border-radius:99px;padding:0 8px;font-size:12px;margin-inline-start:4px}
 .mini-row{display:flex;justify-content:space-between;gap:8px;width:100%;border:0;background:none;padding:7px 0;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px;text-align:start}.mini-row:last-child{border:0}.mini-row b{white-space:nowrap}
 .bad-t{color:#ffb3ad}.side .bad-t{color:var(--bad)}
-.toolbar{display:flex;gap:10px;flex-wrap:wrap}.toolbar input{flex:1 1 240px}.toolbar select{flex:0 1 200px}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}.toolbar input{flex:1 1 240px}.toolbar select{flex:0 1 200px}
 .fund-pick{min-width:200px}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;vertical-align:middle}.dot.warn{background:var(--warm)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
@@ -131,7 +131,7 @@ dialog::backdrop{background:rgb(20 8 30/.45)}#modal-body{display:grid;gap:12px}.
  .view{padding:14px 12px 90px}.grid2,.grid3,.perm-grid{grid-template-columns:1fr}.span2{grid-column:auto}.ri{grid-template-columns:1fr}.msg{max-width:100%}
  .side-col{order:1}
 }
-@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 10px;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}.stack td[dir=ltr]{direction:rtl}}
 [hidden]{display:none!important}
 .fund-row{position:relative;display:flex;justify-content:space-between;gap:8px;width:100%;border:1px solid transparent;background:none;border-radius:10px;padding:8px 8px 10px;cursor:pointer;text-align:start;font-size:13px;overflow:hidden}
 .fund-row:hover{background:var(--panel2)}.fund-row.on{border-color:var(--accent);background:var(--panel2)}

@@ -1,6 +1,6 @@
 // Non-chat screens: expenses, covers & review, archive, charges, rules, members.
 import { state, upload, call } from './store.js';
-import { ui, $, $$, esc, me, role, can, ROLE_NAME, activeFundId, fundData, memberName, custodians, fm, fmPlain, toRial, unitLabel,
+import { ui, $, $$, esc, ltrCodes, me, role, can, ROLE_NAME, activeFundId, fundData, memberName, custodians, fm, fmPlain, toRial, unitLabel,
   check, toast, modal, confirmBox, chip, fileThumb, hydrateThumbs, openFile, catName, todayJ, prettyJ } from './core.js';
 import { saveExpense, deleteExpense, restoreExpense, decideCover, setVoucherNo, markPosted, recordCharge, saveSettings, saveMember, importAccounts } from './actions.js';
 import { METHODS, STATUS, buildVoucher, topUpAmount } from './rules.js';
@@ -65,7 +65,11 @@ export function openExpense(id) {
     <details><summary>سابقهٔ تغییرات</summary><ul class="hist">${(e.history || []).map(h => `<li>${esc(h.action)} · ${esc(h.byName || '')} · ${esc(new Date(h.at).toLocaleString('fa-IR'))}</li>`).join('')}</ul></details>
     <div class="row end">${editable ? '<button class="btn ghost danger" data-act="delete">حذف ردیف</button><button class="btn primary" data-act="save">ذخیره</button>' : ''}<button class="btn ghost" data-act="close">بستن</button></div>`;
     thumbs(d);
-    d.querySelectorAll('[data-f]').forEach(i => i.onchange = () => { const k = i.dataset.f; draft[k] = k === 'amount' ? toRial(i.value) : k === 'date' ? (parseJ(i.value) || i.value) : i.value; draw(d); });
+    // Editing a field and pressing a button at once: redraw after the press so the click is not lost.
+    const body = d.querySelector('#modal-body'); let pressing = false, stale = false;
+    body.onpointerdown = ev => { pressing = Boolean(ev.target.closest('[data-act]')); };
+    body.onpointerup = () => setTimeout(() => { pressing = false; if (stale && d.open && body.querySelector('[data-act="save"]:not(:disabled)')) { stale = false; draw(d); } });
+    d.querySelectorAll('[data-f]').forEach(i => i.onchange = () => { const k = i.dataset.f; draft[k] = k === 'amount' ? toRial(i.value) : k === 'date' ? (parseJ(i.value) || i.value) : i.value; if (pressing) { stale = true; return; } draw(d); });
     d.querySelectorAll('[data-up]').forEach(i => i.onchange = async () => { try { for (const f of i.files) draft[i.dataset.up].push({ ...(await upload(f)), kind: i.dataset.up === 'slips' ? 'slip' : 'invoice' }); draw(d); } catch (err) { toast(err.message, 'bad'); } });
     d.querySelector('[data-act="close"]').onclick = () => d.close();
     d.querySelector('[data-act="save"]')?.addEventListener('click', async ev => { ev.currentTarget.disabled = true; try { await saveExpense(draft, e.custodian, editRequestId); d.close(); toast('ذخیره شد.', 'ok'); } catch (err) { d.querySelector('[data-act="save"]').disabled = false; toast(err.message, 'bad'); } });
@@ -103,7 +107,7 @@ function voucherBody(v, posted = false) {
   if (!v.lines.length && v.total === 0 && v.rejectedPersonal > 0) return `<h3>رد کامل پرداخت‌های شخصی؛ بدون سند مالی</h3><p>${esc(fm(v.rejectedPersonal))} پرداخت شخصی رد می‌شود. بدهی شرکت و سند حسابداری ایجاد نمی‌شود؛ تصمیم و مدارک روکش در بایگانی می‌ماند.</p>`;
   return `<h3>${posted ? 'سند با اعلام ثبت در سپیدار' : 'سند پیشنهادی حسابداری'}</h3>
     <div class="table-wrap"><table><thead><tr><th>کد معین</th><th>تفصیلی</th><th>شرح</th><th class="num">بدهکار (ریال)</th><th class="num">بستانکار (ریال)</th></tr></thead><tbody>
-    ${v.lines.map(l => `<tr><td>${esc(l.code)}</td><td>${esc(l.detail)}</td><td>${esc(l.desc)}</td><td class="num">${l.debit ? l.debit.toLocaleString('fa-IR') : ''}</td><td class="num">${l.credit ? l.credit.toLocaleString('fa-IR') : ''}</td></tr>`).join('')}
+    ${v.lines.map(l => `<tr><td>${esc(l.code)}</td><td>${esc(l.detail)}</td><td>${esc(ltrCodes(l.desc))}</td><td class="num">${l.debit ? l.debit.toLocaleString('fa-IR') : ''}</td><td class="num">${l.credit ? l.credit.toLocaleString('fa-IR') : ''}</td></tr>`).join('')}
     <tr class="tot"><td colspan="3">جمع</td><td class="num">${v.lines.reduce((s, l) => s + l.debit, 0).toLocaleString('fa-IR')}</td><td class="num">${v.lines.reduce((s, l) => s + l.credit, 0).toLocaleString('fa-IR')}</td></tr></tbody></table></div>
     ${(v.problems || []).length ? `<p class="warn-t">${esc(v.problems.join(' | '))}</p>` : ''}
     ${v.rejectedPetty ? `<p class="warn-t">${esc(fm(v.rejectedPetty))} پرداخت ردشده از تنخواه، با بدهکار شدن مطالبات از تنخواه‌دار و بستانکار شدن تنخواه در سند پیشنهاد می‌شود. ماندهٔ نقد با رد هزینه زیاد نمی‌شود.</p>` : ''}
@@ -126,7 +130,7 @@ function renderCover(view, id) {
   const allPersonalRejected = p => p.lines.length === 0 && p.total === 0 && p.rejectedPersonal > 0 && p.rejectedPersonal === c.total && items.every(e => e.paymentSource === 'personal' && dec[e.id]?.status === 'rejected');
   const canApprove = p => p.balanced && !(p.problems || []).length && ((p.lines.length > 0 && p.lines.some(l => l.debit > 0)) || allPersonalRejected(p));
   const v = c.voucher || (reviewing ? preview : null);
-  view.innerHTML = `<header class="vh"><div><button class="link" id="back">← همهٔ روکش‌ها</button><h1>روکش ${esc(c.no)}</h1>
+  view.innerHTML = `<header class="vh"><div><button class="link" id="back">← همهٔ روکش‌ها</button><h1>روکش ${esc(ltrCodes(c.no))}</h1>
     <p>${esc(custodian?.name || memberName(c.custodian))} · ${esc(c.from)} تا ${esc(c.to)} · ارسال ${esc(c.submittedDate || '')}</p></div>${coverChip(c)}</header>
   ${c.status === 'returned' ? `<div class="alert warn">برگشت خورده: ${esc(c.reason || '')}</div>` : ''}
   ${!c.snapshot?.items ? '<div class="alert warn">این روکش قدیمی فاقد تصویر ثابت زمان ارسال است؛ جزئیات از اطلاعات فعلی بازیابی شده است.</div>' : ''}
@@ -159,7 +163,7 @@ function renderCover(view, id) {
     if (!canApprove(currentPreview)) return toast(currentPreview.problems?.[0] || 'سند معتبر نیست.', 'bad');
     if (Object.values(dec).some(d => d.status === 'rejected' && !d.reason)) return toast('برای هر قلم ردشده دلیل بنویسید.', 'bad');
     const rejectAll = allPersonalRejected(currentPreview);
-    if (!await confirmBox(rejectAll ? `تمام پرداخت‌های شخصی روکش ${c.no} به مبلغ ${fm(c.total)} رد شود؟ سند مالی و بدهی شرکت ایجاد نمی‌شود؛ مدارک حفظ می‌شوند.` : `روکش ${c.no} تأیید و سند پیشنهادی با جمع ${fm(currentPreview.journalTotal ?? currentPreview.total)} ذخیره شود؟`, rejectAll ? 'ثبت رد کامل' : 'تأیید روکش')) return;
+    if (!await confirmBox(rejectAll ? `تمام پرداخت‌های شخصی روکش ${ltrCodes(c.no)} به مبلغ ${fm(c.total)} رد شود؟ سند مالی و بدهی شرکت ایجاد نمی‌شود؛ مدارک حفظ می‌شوند.` : `روکش ${ltrCodes(c.no)} تأیید و سند پیشنهادی با جمع ${fm(currentPreview.journalTotal ?? currentPreview.total)} ذخیره شود؟`, rejectAll ? 'ثبت رد کامل' : 'تأیید روکش')) return;
     $('#ok').disabled = true;
     try { await decideCover(id, dec, 'approve'); delete ui.decisions[id]; toast(rejectAll ? 'روکش بدون ایجاد سند مالی، رد و بایگانی شد.' : 'روکش و سند پیشنهادی تأیید شد.', 'ok'); } catch (e) { $('#ok').disabled = false; toast(e.message, 'bad'); }
   });

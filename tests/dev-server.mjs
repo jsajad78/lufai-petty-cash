@@ -7,7 +7,9 @@ import { createRuntime } from './gas-mock.mjs';
 
 // A tiny stand-in for DeepSeek so the agent flow can be clicked through without a key.
 const fakeDeepSeek = body => {
-  const msg = JSON.stringify(body.messages.at(-1).content);
+  // Match only the person's message and real image parts, not the server's scaffolding text (it mentions «شارژ ناتمام»).
+  const content = body.messages.at(-1).content, parts = Array.isArray(content) ? content : [{ type: 'text', text: String(content) }];
+  const msg = parts.map(x => x.type === 'image_url' ? 'image' : String(x.text || '').split('پیام کاربر:\n').slice(1).join('')).join(' ');
   const plan = /روکش/.test(msg) ? { intent: 'cover', reply: 'هزینه‌های آماده:' }
     : /شارژ/.test(msg) ? { intent: 'charge', reply: 'شارژ را بررسی کن.', charge: { amount_rial: null, custodian: null } }
     : /مانده/.test(msg) ? { intent: 'balance', reply: 'مانده:' }

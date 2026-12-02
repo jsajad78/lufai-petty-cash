@@ -7,6 +7,8 @@ import { cachedFileUrl, fileBlobUrl } from './store.js';
 export const ui = { view: 'agent', fund: null, coverId: null, chat: [], filter: { status: '', q: '' }, aiInfo: {}, archiveQ: '' };
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+// Keeps codes like «10212-1» in reading order inside Persian text (the bidi algorithm would show «1-10212»).
+export const ltrCodes = v => String(v ?? '').replace(/[0-9A-Za-z]+(?:-[0-9A-Za-z]+)+/g, m => '\u2066' + m + '\u2069');
 export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export { faNum, prettyJ, todayJ };
 

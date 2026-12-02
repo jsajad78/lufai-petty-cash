@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node scripts/build.mjs && node --test tests/*.test.mjs",
-    "dev": "node scripts/build.mjs && node tests/dev-server.mjs",
+    "dev": "node scripts/build.mjs && node server/vendor.mjs && node tests/dev-server.mjs",
     "push:gas": "node scripts/build.mjs && clasp push -f"
   },
   "devDependencies": {
