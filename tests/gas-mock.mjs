@@ -5,16 +5,18 @@ import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 
 function makeSheet(name) {
-  let data = [];
+  let data = [], maxRows = 1000;
   const width = () => Math.max(0, ...data.map(r => r.length));
   const sheet = {
     getName: () => name, _data: () => data,
     getLastRow: () => { for (let i = data.length - 1; i >= 0; i--) if (data[i].some(v => v !== '' && v !== null && v !== undefined)) return i + 1; return 0; },
-    getMaxRows: () => Math.max(1000, data.length),
+    getMaxRows: () => maxRows,
+    insertRowsAfter(after, count) { if (after > maxRows || count < 1) throw new Error('Invalid row expansion'); maxRows += count; },
     setFrozenRows() {},
-    appendRow(row) { data.splice(sheet.getLastRow(), 0, row.map(v => v)); },
-    deleteRow(r) { data.splice(r - 1, 1); },
+    appendRow(row) { data.splice(sheet.getLastRow(), 0, row.map(v => v)); maxRows = Math.max(maxRows, data.length); },
+    deleteRow(r) { data.splice(r - 1, 1); maxRows -= 1; },
     getRange(r, c, nr = 1, nc = 1) {
+      if (r < 1 || nr < 1 || r + nr - 1 > maxRows) throw new Error('Range exceeds sheet row capacity');
       return {
         setValues(vals) { for (let i = 0; i < nr; i++) { data[r - 1 + i] ||= []; for (let j = 0; j < nc; j++) data[r - 1 + i][c - 1 + j] = vals[i][j]; } return this; },
         getValues() { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) row.push(data[r - 1 + i]?.[c - 1 + j] ?? ''); out.push(row); } return out; },
@@ -26,7 +28,7 @@ function makeSheet(name) {
   return sheet;
 }
 
-export function createRuntime({ claude } = {}) {
+export function createRuntime({ ai, claude } = {}) {
   const sheets = new Map(), props = new Map(), cache = new Map(), files = new Map(), fetches = [];
   const spreadsheet = {
     getSheetByName: n => sheets.get(n) || null,
@@ -51,7 +53,7 @@ export function createRuntime({ claude } = {}) {
       getFolderById: () => g.DriveApp.createFolder(),
       getFileById: id => { const b = files.get(id); if (!b) throw new Error('no file'); return { getBlob: () => b }; },
     },
-    UrlFetchApp: { fetch: (url, opt) => { fetches.push({ url, body: JSON.parse(opt.payload), headers: opt.headers }); const r = claude ? claude(JSON.parse(opt.payload), fetches.length) : { status: 500, json: {} };
+    UrlFetchApp: { fetch: (url, opt) => { const body = opt.payload ? JSON.parse(opt.payload) : null; fetches.push({ url, body, headers: opt.headers }); const provider = ai || claude; const r = provider ? provider(body, fetches.length, url) : { status: 500, json: {} };
       return { getResponseCode: () => r.status ?? 200, getContentText: () => JSON.stringify(r.json ?? r) }; } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: t => ({ setMimeType: () => ({ text: t }) }) },
     HtmlService: { XFrameOptionsMode: { DEFAULT: 0 }, createHtmlOutputFromFile: () => ({ setTitle() { return this; }, addMetaTag() { return this; }, setXFrameOptionsMode() { return this; } }) },

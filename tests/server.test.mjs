@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRuntime } from './gas-mock.mjs';
+import { fundBalance } from '../web/rules.js';
 
 const ok = r => { assert.equal(r.ok, true, r.error); return r.data; };
 const fail = (r, re) => { assert.equal(r.ok, false, 'expected failure'); if (re) assert.match(r.error, re); };
@@ -13,14 +14,15 @@ function boot(opts) {
   rt.setup();
   const login = (u, p) => ok(rt.api('login', { username: u, password: p })).token;
   // Admin and accountant replace their initial passwords; accountant activates the rules.
-  let admin = login('admin', 'admin');
+  const adminTemp = passOf(rt, 'admin');
+  let admin = login('admin', adminTemp);
   fail(rt.api('recordCharge', { fund: 'yousefi', amount: 1 }, admin), /رمز/);
-  ok(rt.api('changePassword', { old: 'admin', new: 'Adm1n-strong' }, admin));
+  ok(rt.api('changePassword', { old: adminTemp, new: 'Adm1n-strong' }, admin));
   const accTemp = passOf(rt, 'bagherzadeh');
   let acc = login('bagherzadeh', accTemp);
   ok(rt.api('changePassword', { old: accTemp, new: 'Acc-pass-123' }, acc));
   const st = ok(rt.api('state', {}, acc));
-  ok(rt.api('saveSettings', { settings: st.settings, categories: st.categories, confirm: true }, acc));
+  ok(rt.api('saveSettings', { settings: { ...st.settings, receivableCode: '121308', payableCode: '321209' }, categories: st.categories, confirm: true }, acc));
   const custTemp = passOf(rt, 'yousefi');
   let cust = login('yousefi', custTemp);
   ok(rt.api('changePassword', { old: custTemp, new: 'Yousefi-12345' }, cust));
@@ -36,6 +38,8 @@ test('setup seeds users, chart, categories and keeps codes as text', () => {
   assert.ok(rt.sheetRows('Categories').some(r => r[0] === 'fuel' && r[2] === '611203' && r[4] === 'TRUE'));
   assert.equal(rt.setup(), 0, 'setup is idempotent');
   const pw = passOf(rt, 'yousefi'); assert.equal(pw.length, 10);
+  assert.notEqual(passOf(rt, 'admin'), 'admin');
+  assert.equal(passOf(rt, 'admin').length, 10);
   assert.ok(!rt.sheetRows('Users').some(r => r.includes(pw)), 'only hashes are stored');
 });
 
@@ -46,9 +50,10 @@ test('login: wrong password, lockout, mustChange gate, session', () => {
   assert.equal(rt.api('state', {}, 'bogus').auth, true);
   for (let i = 0; i < 6; i++) rt.api('login', { username: 'tati', password: 'nope' });
   fail(rt.api('login', { username: 'tati', password: passOf(rt, 'tati') }), /دقیقه/);
-  const t = ok(rt.api('login', { username: 'ADMIN ', password: 'admin' })).token;
+  const initial = passOf(rt, 'admin');
+  const t = ok(rt.api('login', { username: 'ADMIN ', password: initial })).token;
   assert.equal(ok(rt.api('state', {}, t)).me.mustChange, true);
-  fail(rt.api('changePassword', { old: 'admin', new: 'short' }, t), /۸/);
+  fail(rt.api('changePassword', { old: initial, new: 'short' }, t), /۸/);
   ok(rt.api('logout', {}, t));
   fail(rt.api('state', {}, t));
 });
@@ -82,27 +87,32 @@ test('full cycle: charge → expenses with rules → cover → review → balanc
   const inv = ok(rt.api('upload', { name: 'inv.png', type: 'image/png', data: png }, cust));
   const slip = ok(rt.api('upload', { name: 'slip.png', type: 'image/png', data: png }, cust));
   fail(rt.api('upload', { name: 'x.exe', type: 'application/x-msdownload', data: png }, cust), /عکس/);
-  const fixed = ok(rt.api('saveExpense', { draft: { ...courier, invoices: [{ id: inv.id }], slips: [{ id: slip.id }] } }, cust));
+  const fixed = ok(rt.api('saveExpense', { draft: { ...courier, expectedUpdated: courier.updated, invoices: [{ id: inv.id }], slips: [{ id: slip.id }] } }, cust));
   assert.equal(fixed.status, 'ready');
-  fail(rt.api('saveExpense', { draft: { ...courier, invoices: [{ id: 'not-mine' }] } }, cust), /پیوست/);
+  fail(rt.api('saveExpense', { draft: { ...fixed, expectedUpdated: fixed.updated, invoices: [{ id: 'not-mine' }] } }, cust), /پیوست/);
   // cover
   const cover = ok(rt.api('submitCover', { from: today.slice(0, 8) + '01', to: today }, cust));
   assert.equal(cover.total, 3_800_000); assert.equal(cover.items.length, 2); assert.equal(cover.no, '10212-1');
   fail(rt.api('decideCover', { id: cover.id, outcome: 'approve' }, cust), /دسترسی/);
-  // reject one item without reason → refused; with reason → voucher excludes it
+  // Rejection needs a reason and becomes a receivable, not a fictional cash refund.
   fail(rt.api('decideCover', { id: cover.id, outcome: 'approve', decisions: { [bread.id]: { status: 'rejected' } } }, acc), /دلیل/);
-  const done = ok(rt.api('decideCover', { id: cover.id, outcome: 'approve', decisions: { [bread.id]: { status: 'rejected', reason: 'تکراری' } } }, acc));
+  const done = ok(rt.api('decideCover', { id: cover.id, outcome: 'approve', decisions: { [bread.id]: { status: 'rejected', reason: 'خارج از مصارف مجاز شرکت' } } }, acc));
   assert.equal(done.status, 'approved');
   const v = done.voucher;
   assert.equal(v.total, 3_000_000); assert.equal(v.rejected, 800_000);
   assert.equal(v.lines.reduce((s, l) => s + l.debit, 0), v.lines.reduce((s, l) => s + l.credit, 0));
   const credit = v.lines.find(l => l.credit); assert.equal(credit.code, '121503'); assert.equal(credit.detail, '10212');
+  assert.equal(credit.credit, 3_800_000);
   assert.ok(v.lines.find(l => l.debit && l.code === '611206'));
+  assert.equal(v.lines.find(l => l.code === '121308').debit, 800_000);
   ok(rt.api('setVoucherNo', { id: cover.id, no: '4521' }, acc));
-  // balances: rejected item no longer consumes the fund
+  // The actual rejected payment still consumed cash; recovery is a separate transaction.
   const s = ok(rt.api('state', {}, cust));
   assert.equal(s.expenses.find(e => e.id === bread.id).status, 'rejected');
   assert.equal(s.covers[0].voucher.no, '4521');
+  const balances = fundBalance(s.charges, s.expenses, s.openings[0], s.settlements);
+  assert.equal(balances.balance, 196_200_000);
+  assert.equal(balances.rejectedDebt, 800_000);
   assert.ok(s.members.length === 1 && s.coa.length === 0, 'custodian sees only self and no chart');
   // file access: custodian can read own file, other custodian cannot
   ok(rt.api('getFile', { id: inv.id }, cust));
@@ -131,36 +141,10 @@ test('owner manages members; temp passwords; deactivation ends sessions', () => 
   assert.equal(rt.api('state', {}, cust).auth, true);
 });
 
-test('agent: tool loop with read-only tools, images, JSON plan; no key → fallback', () => {
-  const noKey = boot();
-  assert.equal(ok(noKey.rt.api('agent', { text: 'سلام' }, noKey.cust)).fallback, true);
-
-  const claude = (body, n) => {
-    if (n === 1) {
-      assert.ok(body.tools.some(t => t.name === 'find_custodian'), 'finance tools offered');
-      assert.equal(body.messages[0].content[0].type, 'image');
-      return { json: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'find_custodian', input: { query: 'یوسفی' } }] } };
-    }
-    const result = body.messages.at(-1).content[0];
-    assert.equal(result.type, 'tool_result'); assert.match(result.content, /10212/);
-    return { json: { stop_reason: 'end_turn', content: [{ type: 'text', text: '```json\n{"intent":"charge","reply":"شارژ یوسفی","charge":{"amount_rial":200000000,"custodian":"yousefi"}}\n```' }] } };
-  };
-  const b = boot({ claude });
-  b.rt.props.set('ANTHROPIC_API_KEY', 'sk-test');
-  const admin = b.login('admin', 'Adm1n-strong');
-  const img = ok(b.rt.api('upload', { name: 'r.png', type: 'image/png', data: png }, admin));
-  const plan = ok(b.rt.api('agent', { text: 'یوسفی را ۲۰۰ میلیون ریال شارژ کن', fileIds: [img.id] }, admin));
-  assert.equal(plan.intent, 'charge'); assert.deepEqual(plan.steps, ['find_custodian']);
-  assert.equal(b.rt.fetches[0].headers['x-api-key'], 'sk-test');
-  assert.equal(b.rt.fetches[0].body.model, 'claude-sonnet-5-5');
-  // custodian gets no finance tools and cannot read another fund through a tool
-  const c2 = boot({ claude: body => { assert.ok(!body.tools.some(t => t.name === 'list_funds')); return { json: { stop_reason: 'end_turn', content: [{ type: 'text', text: '{"intent":"balance","reply":"ok"}' }] } }; } });
-  c2.rt.props.set('ANTHROPIC_API_KEY', 'k');
-  assert.equal(ok(c2.rt.api('agent', { text: 'مانده' }, c2.cust)).intent, 'balance');
-});
+// DeepSeek provider, tools, images and authorization regression tests: agent.test.mjs.
 
 test('doPost JSON API works for externally hosted pages', () => {
   const rt = createRuntime(); rt.setup();
-  const out = rt.ctx.__doPost({ postData: { contents: JSON.stringify({ action: 'login', payload: { username: 'admin', password: 'admin' } }) } });
+  const out = rt.ctx.__doPost({ postData: { contents: JSON.stringify({ action: 'login', payload: { username: 'admin', password: passOf(rt, 'admin') } }) } });
   assert.equal(JSON.parse(out.text).ok, true);
 });

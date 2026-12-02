@@ -1,13 +1,18 @@
 // The agent workspace: conversation, photo intake, draft cards the person confirms.
-import { state, upload } from './store.js';
+import { state, upload, mutate } from './store.js';
 import { ui, $, $$, esc, me, role, can, ROLE_NAME, activeFundId, findCustodianIn, fundData, memberName, custodians, fm, fmPlain, toRial, unitLabel,
   check, agentCtx, toast, prettyJ, todayJ, fileThumb, hydrateThumbs, openFile, catName } from './core.js';
 import { think, aiReady } from './agent.js';
-import { saveExpense, submitCover, coverCandidates, recordCharge } from './actions.js';
+import { saveExpense, submitCover, coverCandidates, recordCharge, deleteExpense } from './actions.js';
 import { METHODS, topUpAmount, parseAmount } from './rules.js';
 import { parseJ, monthStartJ } from './jalali.js';
 
 let pendingFiles = [], busy = false, dictation = null, listening = false;
+globalThis.addEventListener?.('lufai:logout', () => {
+  dictation?.abort?.(); dictation = null; listening = false; busy = false;
+  pendingFiles.forEach(f => URL.revokeObjectURL(f.preview)); pendingFiles = [];
+  ui.chat = []; ui.composer = '';
+});
 export const go = v => { ui.view = v; globalThis.dispatchEvent(new Event('lufai:render')); };
 
 const CHIPS = {
@@ -22,7 +27,10 @@ const HELLO = {
 };
 
 export function renderAgent(view) {
-  if (!ui.chat.length) ui.chat.push({ who: 'ai', text: HELLO[role()] || '' });
+  if (!ui.chat.length) {
+    for (const log of state.chatLog || []) ui.chat.push({ who:'me',text:log.text },{who:'ai',text:log.reply,note:'گفتگوی ذخیره‌شده',steps:log.steps||[]});
+    if (!ui.chat.length) ui.chat.push({ who:'ai', text: state.settings.rulesConfirmed ? HELLO[role()] || '' : can('settings') ? 'خوش آمدید. برای شروع، نام شرکت، کدینگ، سقف تنخواه و قواعد مدارک را در قوانین بررسی و تأیید کنید.' : 'خوش آمدید. حسابدار باید ابتدا قواعد تنخواه را تأیید کند.' });
+  }
   view.innerHTML = `<div class="agent">
     <section class="thread-wrap"><div class="thread" id="thread"></div>
       <form class="composer" id="composer">
@@ -34,7 +42,7 @@ export function renderAgent(view) {
           <button type="button" class="icon-btn" id="mic" title="گفتن به‌جای نوشتن" hidden><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <button class="send" id="send" aria-label="ارسال"><svg viewBox="0 0 24 24"><path d="M4 12h14M12 5l-7 7 7 7"/></svg></button>
         </div>
-        <p class="hint">${aiReady() ? 'دستیار هوشمند فعال است' : 'حالت موتور قاعده'} · هیچ ثبتی بدون تأیید شما انجام نمی‌شود.</p>
+        <p class="hint">${aiReady() ? 'DeepSeek تنظیم شده؛ اتصال از بخش قوانین قابل آزمون است' : 'حالت موتور قاعده؛ اتصال هوش مصنوعی تنظیم نشده'} · هر تغییر مالی را پیش از اجرا تأیید می‌کنید.</p>
       </form></section>
     <aside class="side-col"><div id="fundFind"></div><div class="side" id="side"></div></aside></div>`;
   drawThread(); drawFundFind(); refreshAgentSide(); wireComposer();
@@ -92,7 +100,7 @@ export function refreshAgentSide() {
       <div class="fc-bal">${esc(fmPlain(fd.balance))}<small>${unitLabel()}</small></div>
       <div class="meter" role="meter" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
       <dl><div><dt>در جریان</dt><dd>${esc(fm(fd.pending))}</dd></div><div><dt>تأییدشده</dt><dd>${esc(fm(fd.approved))}</dd></div>
-      <div><dt>تا سقف</dt><dd>${esc(fm(topUpAmount(fd.balance, s)))}</dd></div>${fd.rejected ? `<div><dt>ردشده (بدهی)</dt><dd class="bad-t">${esc(fm(fd.rejected))}</dd></div>` : ''}</dl></div>`;
+      <div><dt>تا سقف</dt><dd>${esc(fm(topUpAmount(fd.balance, s)))}</dd></div>${fd.rejectedDebt ? `<div><dt>مطالبات از تنخواه‌دار</dt><dd class="bad-t">${esc(fm(fd.rejectedDebt))}</dd></div>` : ''}${fd.personalBalance ? `<div><dt>بدهی شرکت بابت پرداخت شخصی</dt><dd>${esc(fm(fd.personalBalance))}</dd></div>` : ''}</dl><button class="btn small ghost" data-go="ledger">گردش و مانده‌ها</button></div>`;
     if (needs.length) html += `<div class="side-box"><h4>نیازمند اقدام <span class="count">${needs.length}</span></h4>${needs.slice(0, 5).map(e => `<button class="mini-row" data-exp="${esc(e.id)}"><span>${esc(e.description)}</span><b>${esc(fm(e.amount))}</b></button>`).join('')}</div>`;
   } else if (can('allFunds')) html += '<div class="alert">هنوز تنخواه‌داری تعریف نشده. از «اعضا» اضافه کنید.</div>';
   if (can('review')) {
@@ -112,7 +120,7 @@ function drawThread() {
     ${m.who === 'ai' ? '<img class="av" src="brand/lufai-official.webp" alt="">' : ''}
     <div class="bubble">${m.files?.length ? `<div class="thumbs">${m.files.map(f => fileThumb(f, f.preview || '')).join('')}</div>` : ''}
       ${m.text ? `<p>${esc(m.text)}</p>` : ''}${m.thinking ? '<p class="typing"><i></i><i></i><i></i> در حال بررسی…</p>' : ''}
-      ${m.note ? `<p class="note">${esc(m.note)}</p>` : ''}
+      ${m.note ? `<p class="note">${esc(m.note)}</p>` : ''}${m.steps?.length ? `<details><summary>مراحل بررسی</summary><ul>${m.steps.map(step=>`<li>${esc(({get_rules:'قوانین تنخواه',get_fund:'مانده و گردش تنخواه',search_expenses:'جستجوی هزینه‌ها',get_expense:'بررسی هزینه',find_custodian:'یافتن تنخواه‌دار',list_funds:'فهرست تنخواه‌ها',pending_covers:'روکش‌های در انتظار'})[step]||'بررسی اطلاعات مجاز')}</li>`).join('')}</ul></details>` : ''}
       ${(m.cards || []).map((c, j) => `<div class="card" data-card="${i}:${j}">${cardHtml(c)}</div>`).join('')}
     </div></div>`).join('');
   wireCards(t); hydrateThumbs(t); wireThumbs(t);
@@ -121,6 +129,8 @@ function drawThread() {
 
 // ---------- cards ----------
 function cardHtml(c) {
+  if (c.dropped) return '<p class="muted">پیش‌نویس کنار گذاشته شد.</p>';
+  if (c.type === 'action') return actionCard(c);
   if (c.type === 'expense') return expenseCard(c);
   if (c.type === 'balance') return balanceCard();
   if (c.type === 'cover') return coverCard(c);
@@ -143,6 +153,7 @@ function expenseCard(c) {
       <label class="span2">شرح<input data-f="description" value="${esc(d.description || '')}" maxlength="200"></label>
       <label>سرفصل<select data-f="categoryId"><option value="">انتخاب…</option>${cats.map(x => `<option value="${esc(x.id)}" ${x.id === d.categoryId ? 'selected' : ''}>${esc(x.name)}${x.exempt ? ' · معاف' : ''}</option>`).join('')}</select></label>
       <label>روش پرداخت<select data-f="method"><option value="">انتخاب…</option>${Object.entries(METHODS).map(([k, v]) => `<option value="${k}" ${k === d.method ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="span2">منبع پول<select data-f="paymentSource"><option value="petty_cash" ${d.paymentSource !== 'personal' ? 'selected' : ''}>وجه تنخواه شرکت</option><option value="personal" ${d.paymentSource === 'personal' ? 'selected' : ''}>حساب یا وجه شخصی تنخواه‌دار</option></select></label>
     </div>
     ${d.att.length ? `<div class="atts">${d.att.map((a, k) => `<div class="att">${fileThumb(a, a.preview || '')}<select data-att="${k}" aria-label="نوع مدرک"><option value="invoice" ${a.kind === 'invoice' ? 'selected' : ''}>فاکتور</option><option value="slip" ${a.kind === 'slip' ? 'selected' : ''}>فیش پرداخت</option><option value="other" ${a.kind === 'other' ? 'selected' : ''}>سایر</option></select></div>`).join('')}</div>` : ''}
     <div class="checks">
@@ -182,11 +193,11 @@ function chargeCard(c) {
   const fd = fid ? fundData(fid) : null, sug = fd ? topUpAmount(fd.balance, state.settings) : 0;
   return `<div class="draft"><div class="draft-h"><b>ثبت شارژ تنخواه</b></div><div class="grid2">
     <label>تنخواه‌دار<select data-c="fid">${list.map(m => `<option value="${esc(m.id)}" ${m.id === fid ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
-    <label>مبلغ (${unitLabel()})<input data-c="amount" inputmode="numeric" value="${esc(fmPlain(c.amount || sug))}"></label>
+    <label>مبلغ (${unitLabel()})<input data-c="amount" inputmode="numeric" value="${c.amount ? esc(fmPlain(c.amount)) : ''}" placeholder="مبلغ را تأیید کنید"></label>
     ${c.amount && c.amount < 1_000_000 ? `<div class="span2 alert warn">مبلغ ${esc(fm(c.amount))} برای شارژ خیلی کم است. منظورتان کدام بود؟
       <span class="row"><button type="button" class="btn small" data-fix="${c.amount * 1000}">${esc(fm(c.amount * 1000))}</button><button type="button" class="btn small" data-fix="${c.amount * 1000000}">${esc(fm(c.amount * 1000000))}</button></span></div>` : ''}
     <label class="span2">شماره پیگیری<input data-c="reference" value="${esc(c.reference || '')}" dir="ltr"></label></div>
-    <p class="muted">پیشنهاد سیستم تا سقف: ${esc(fm(sug))} (مانده ${esc(fm(fd?.balance || 0))})</p>
+    <p class="muted">پیشنهاد سیستم تا سقف: ${esc(fm(sug))} (مانده ${esc(fm(fd?.balance || 0))}) <button class="btn small ghost" data-fix="${sug}">انتخاب مبلغ پیشنهادی</button></p>
     <div class="row end"><button class="btn primary" data-act="charge">ثبت شارژ</button></div></div>`;
 }
 
@@ -209,6 +220,8 @@ function wireCards(root) {
   });
 }
 function wireOne(el, c, redraw) {
+  if (c.dropped) return;
+  c.requestId ||= 'request-'+(globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2));
   el.querySelectorAll('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
   el.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => globalThis.dispatchEvent(new CustomEvent('lufai:expense', { detail: b.dataset.exp })));
   if (c.type === 'expense' && !c.saved) {
@@ -222,30 +235,55 @@ function wireOne(el, c, redraw) {
     const add = el.querySelector('[data-add]');
     if (add) add.onchange = async () => { const files = [...add.files]; for (const f of files) { try { const u = await upload(f); c.draft.att.push({ ...u, kind: c.draft.att.some(a => a.kind === 'invoice') ? 'slip' : 'invoice' }); } catch (e) { toast(e.message, 'bad'); } } redraw(); };
     el.querySelector('[data-act="drop"]').onclick = () => { c.saved = false; c.dropped = true; el.remove(); };
-    el.querySelector('[data-act="save"]').onclick = async () => {
+    el.querySelector('[data-act="save"]').onclick = async event => {
+      if (c.saving) return; c.saving = true; event.currentTarget.disabled = true;
       try {
         const d = c.draft;
-        const res = await saveExpense({ ...d, invoices: d.att.filter(a => a.kind === 'invoice').map(strip), slips: d.att.filter(a => a.kind === 'slip').map(strip) }, c.fid || activeFundId());
+        const res = await saveExpense({ ...d, invoices: d.att.filter(a => a.kind === 'invoice').map(strip), slips: d.att.filter(a => a.kind === 'slip').map(strip) }, c.fid || activeFundId(), c.requestId);
         c.saved = true; c.status = res.status; redraw(); refreshAgentSide();
         toast(res.status === 'ready' ? 'هزینه ثبت شد و آمادهٔ روکش است.' : 'هزینه ثبت شد؛ مدرک را تکمیل کنید.', 'ok');
-      } catch (e) { toast(e.message, 'bad'); }
+      } catch (e) { toast(e.message, 'bad'); } finally { c.saving = false; redraw(); }
     };
   }
   if (c.type === 'cover' && !c.done) {
     el.querySelectorAll('[data-r]').forEach(inp => inp.onchange = () => { const v = parseJ(inp.value); if (v) { c[inp.dataset.r] = v; redraw(); } else toast('تاریخ را به شکل ۱۴۰۵/۰۹/۱۰ وارد کنید.', 'bad'); });
     const b = el.querySelector('[data-act="cover"]');
-    if (b) b.onclick = async () => { try { b.disabled = true; c.done = await submitCover(c.fid || activeFundId(), c.from, c.to); redraw(); refreshAgentSide(); toast('روکش برای حسابدار ارسال شد.', 'ok'); } catch (e) { b.disabled = false; toast(e.message, 'bad'); } };
+    if (b) b.onclick = async () => { try { b.disabled = true; c.done = await submitCover(c.fid || activeFundId(), c.from, c.to, c.requestId); redraw(); refreshAgentSide(); toast('روکش برای حسابدار ارسال شد.', 'ok'); } catch (e) { b.disabled = false; toast(e.message, 'bad'); } };
   }
   if (c.type === 'charge' && !c.done) {
     el.querySelector('[data-c="fid"]')?.addEventListener('change', e => { c.fid = e.target.value; c.amount = 0; redraw(); });
     el.querySelectorAll('[data-fix]').forEach(b => b.onclick = () => { c.amount = Number(b.dataset.fix); redraw(); });
-    el.querySelector('[data-act="charge"]').onclick = async () => {
+    el.querySelector('[data-act="charge"]').onclick = async event => {
+      if (c.saving) return;
       const fid = el.querySelector('[data-c="fid"]').value, amount = toRial(el.querySelector('[data-c="amount"]').value);
       if (amount < 1_000_000 && !c.smallOk) { c.amount = amount; c.smallOk = true; redraw(); return toast('مبلغ کم است؛ اگر درست است دوباره «ثبت شارژ» را بزنید.', 'bad'); }
-      try { await recordCharge(fid, amount, { reference: el.querySelector('[data-c="reference"]').value }); ui.fund = fid; Object.assign(c, { done: true, fid, amount }); redraw(); refreshAgentSide(); toast('شارژ ثبت شد.', 'ok'); }
-      catch (e) { toast(e.message, 'bad'); }
+      c.saving = true; event.currentTarget.disabled = true;
+      try { await recordCharge(fid, amount, { reference: el.querySelector('[data-c="reference"]').value, requestId:c.requestId }); ui.fund = fid; Object.assign(c, { done: true, fid, amount }); redraw(); refreshAgentSide(); toast('شارژ ثبت شد.', 'ok'); }
+      catch (e) { toast(e.message, 'bad'); } finally { c.saving = false; redraw(); }
     };
   }
+  if (c.type === 'action' && !c.done) {
+    el.querySelector('[data-act="cancel-action"]')?.addEventListener('click', () => { c.dropped = true; redraw(); });
+    el.querySelector('[data-act="confirm-action"]')?.addEventListener('click', async event => {
+      if (c.saving) return; c.saving = true; event.currentTarget.disabled = true;
+      try {
+        const action = c.proposal, current = state.expenses.find(e => e.id === action.expenseId);
+        if (!current || current.updated !== action.expectedUpdated) throw new Error('اطلاعات هزینه تغییر کرده؛ دوباره از دستیار درخواست کنید.');
+        if (action.action === 'delete_expense') await deleteExpense(current.id, action.expectedUpdated, action.reason, c.requestId);
+        else await saveExpense({ ...current, ...action.changes, expectedUpdated: action.expectedUpdated }, current.custodian, c.requestId);
+        c.done = true; toast('تغییر تأییدشده انجام شد.', 'ok'); refreshAgentSide();
+      } catch (e) { toast(e.message, 'bad'); } finally { c.saving = false; redraw(); }
+    });
+  }
+}
+function actionCard(c) {
+  if (c.done) return '<div class="saved">تغییر تأییدشده انجام شد.</div>';
+  const p = c.proposal, e = state.expenses.find(x => x.id === p.expenseId);
+  if (!e || e.updated !== p.expectedUpdated) return '<p class="warn-t">این پیشنهاد قدیمی شده است؛ دوباره درخواست کنید.</p>';
+  const labels = { amount:'مبلغ ریال',date:'تاریخ',description:'شرح',categoryId:'سرفصل',method:'روش پرداخت',paymentSource:'منبع پول',vendor:'فروشنده',invoiceNo:'شماره فاکتور' };
+  const val = (k,v) => k === 'amount' ? fm(v) : k === 'categoryId' ? catName(v) : k === 'method' ? METHODS[v] : k === 'paymentSource' ? v === 'personal' ? 'شخصی' : 'تنخواه' : v;
+  const deletion = p.action === 'delete_expense';
+  return `<div class="draft"><h3>${deletion ? 'پیشنهاد حذف هزینه' : 'پیشنهاد ویرایش هزینه'}</h3><p>${esc(memberName(e.custodian))} · ${esc(e.date)} · ${esc(e.description)} · ${esc(fm(e.amount))}</p>${deletion ? '<p>ردیف از هزینه‌ها حذف و با سابقه و دلیل در سطل بازیابی نگهداری می‌شود.</p>' : `<table class="mini"><thead><tr><th>فیلد</th><th>قبلی</th><th>پیشنهاد</th></tr></thead><tbody>${Object.entries(p.changes).map(([k,v])=>`<tr><td>${esc(labels[k]||k)}</td><td>${esc(val(k,e[k]))}</td><td>${esc(val(k,v))}</td></tr>`).join('')}</tbody></table>`}<p>${esc(p.reason)}</p><div class="row end"><button class="btn ghost" data-act="cancel-action">انصراف</button><button class="btn primary" data-act="confirm-action">${deletion ? 'تأیید حذف این هزینه' : 'تأیید این تغییرات'}</button></div></div>`;
 }
 const strip = a => ({ id: a.id, name: a.name, type: a.type, kind: a.kind });
 
@@ -260,7 +298,7 @@ function wireComposer() {
   msg.value = ui.composer || '';
   msg.oninput = () => { ui.composer = msg.value; msg.style.height = 'auto'; msg.style.height = Math.min(140, msg.scrollHeight) + 'px'; };
   msg.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } };
-  files.onchange = () => { for (const f of files.files) pendingFiles.push(Object.assign(f, { preview: URL.createObjectURL(f) })); files.value = ''; drawPending(); };
+  files.onchange = () => { if (pendingFiles.length + files.files.length > 5) { toast('در هر پیام حداکثر پنج فایل انتخاب کنید.', 'bad'); files.value = ''; return; } for (const f of files.files) pendingFiles.push(Object.assign(f, { preview: URL.createObjectURL(f) })); files.value = ''; drawPending(); };
   $$('.qchip').forEach(b => b.onclick = () => { msg.value = b.textContent; form.requestSubmit(); });
   form.onsubmit = e => { e.preventDefault(); send(msg.value.trim()); };
   drawPending(); setupMic(msg);
@@ -269,14 +307,14 @@ function wireComposer() {
 // Voice input with the browser's speech recognition (Persian), when the browser offers it.
 function setupMic(msg) {
   const SR = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition, mic = $('#mic');
-  if (!SR || !mic) return;
+  if (!SR || !mic) { if (mic) mic.title = 'مرورگر شما گفتار فارسی را پشتیبانی نمی‌کند؛ می‌توانید تایپ کنید یا از دیکته صفحه‌کلید استفاده کنید.'; return; }
   mic.hidden = false;
   mic.onclick = () => {
     if (dictation) { dictation.stop(); return; }
     const base = msg.value; dictation = new SR(); dictation.lang = 'fa-IR'; dictation.interimResults = true;
     dictation.onresult = ev => { msg.value = (base + ' ' + [...ev.results].map(r => r[0].transcript).join(' ')).trim(); ui.composer = msg.value; };
     dictation.onend = () => { dictation = null; mic.classList.remove('on'); };
-    dictation.onerror = ev => { if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') mic.hidden = true; };
+    dictation.onerror = ev => { toast(ev.error === 'not-allowed' ? 'اجازه میکروفون داده نشده؛ متن را تایپ کنید یا مجوز مرورگر را بررسی کنید.' : 'تبدیل گفتار انجام نشد؛ متن را تایپ کنید یا دوباره امتحان کنید.', 'bad'); };
     try { dictation.start(); mic.classList.add('on'); } catch { dictation = null; }
   };
 }
@@ -284,54 +322,71 @@ function setupMic(msg) {
 async function send(text) {
   if (busy || (!text && !pendingFiles.length)) return;
   if (!can('chat')) return toast('دسترسی شما فعال نیست.', 'bad');
+  const token = state.token;
   busy = true; $('#send').disabled = true;
   if (can('allFunds')) { const who = findCustodianIn(text); if (who) ui.fund = who.id; }
+  const fid = activeFundId() || '';
   const blobs = pendingFiles.slice(); pendingFiles = []; drawPending();
   $('#msg').value = ''; ui.composer = '';
-  const userMsg = { who: 'me', text, files: blobs.map(f => ({ name: f.name, type: f.type, preview: f.preview })) };
-  const aiMsg = { who: 'ai', text: '', thinking: true, cards: [] };
-  ui.chat.push(userMsg, aiMsg); drawThread();
-  let up = [];
-  if (blobs.length) up = await Promise.all(blobs.map(f => upload(f).catch(() => null)));
-  const history = ui.chat.slice(-8, -2).map(m => (m.who === 'me' ? 'کاربر: ' : 'دستیار: ') + (m.text || '')).join('\n').slice(-1500);
-  // The server shows the model only the uploaded images, in order; map its image indexes back to attachments.
-  const imageOrder = blobs.map((f, i) => i).filter(i => up[i] && /^image\//.test(blobs[i].type));
-  const plan = await think({ text, fileIds: imageOrder.map(i => up[i].id), ctx: agentCtx(), history, fund: activeFundId() || '' });
-  const toAtt = k => imageOrder[k];
-  (plan.images || []).forEach(x => { x.index = toAtt(x.index) ?? -1; });
-  (plan.expenses || []).forEach(x => { x.images = (x.images || []).map(toAtt).filter(i => i !== undefined); });
-  const att = blobs.map((f, i) => ({ ...(up[i] || {}), name: f.name, type: up[i]?.type || f.type, preview: f.preview, kind: plan.images?.find(x => x.index === i)?.kind || (i === 0 ? 'invoice' : 'slip'), uploaded: Boolean(up[i]) }));
-  if (blobs.length && up.some(u => !u)) aiMsg.note = 'بعضی فایل‌ها آپلود نشدند؛ آن‌ها را دوباره از «افزودن مدرک» اضافه کنید.';
-  act(plan, aiMsg, att, text);
-  aiMsg.thinking = false; busy = false; $('#send') && ($('#send').disabled = false);
-  drawThread(); refreshAgentSide();
+  const userMsg = { who:'me',text,files:blobs.map(f=>({name:f.name,type:f.type,preview:f.preview})) };
+  const aiMsg = { who:'ai',text:'',thinking:true,cards:[] };
+  ui.chat.push(userMsg,aiMsg); drawThread();
+  try {
+    const uploaded = await Promise.allSettled(blobs.map(upload));
+    if (state.token !== token) return;
+    const up = uploaded.map(r=>r.status === 'fulfilled' ? r.value : null);
+    const fileOrder = up.map((u,i)=>u ? i : -1).filter(i=>i >= 0);
+    const history = ui.chat.slice(-10,-2).map(m=>(m.who==='me'?'کاربر: ':'دستیار: ')+(m.text||'')).join('\n').slice(-2000);
+    const drafts = pendingDraftCards().filter(c=>(c.fid||fid)===fid).slice(-3).map(c=>({draftId:c.draftId,amount_rial:c.draft.amount||null,date:c.draft.date,description:c.draft.description,method:c.draft.method,categoryId:c.draft.categoryId,paymentSource:c.draft.paymentSource}));
+    const pc = ui.chat.flatMap(m=>m.cards||[]).filter(c=>c.type==='charge'&&!c.done&&!c.dropped&&(c.fid||fid)===fid).at(-1);
+    const pendingCharge = pc ? {draftId:pc.draftId,custodian:pc.fid||fid,text:pc.sourceText||''} : null;
+    const plan = await think({text,fileIds:fileOrder.map(i=>up[i].id),ctx:agentCtx(),history,fund:fid,drafts,pendingCharge});
+    if (state.token !== token) return;
+    (plan.images||[]).forEach(x=>{x.index=fileOrder[x.index]??-1;});
+    (plan.expenses||[]).forEach(x=>{x.images=(x.images||[]).map(i=>fileOrder[i]).filter(i=>i!==undefined);});
+    const att = blobs.map((f,i)=>({...up[i],name:f.name,type:up[i]?.type||f.type,preview:f.preview,kind:plan.images?.find(x=>x.index===i)?.kind||'other',uploaded:Boolean(up[i])}));
+    if (up.some(u=>!u)) aiMsg.note = 'بعضی ضمائم بارگذاری نشدند؛ قبل از ثبت دوباره اضافه کنید.';
+    act(plan,aiMsg,att,text); aiMsg.steps=plan.steps||[];
+    aiMsg.thinking=false; drawThread(); refreshAgentSide();
+    await mutate('saveConversation',{fund:fid,text,reply:aiMsg.text,provider:plan.provider||'rules',steps:aiMsg.steps,files:up.filter(Boolean).map(f=>({id:f.id}))})
+      .catch(()=>{aiMsg.note=[aiMsg.note,'ذخیره سابقه گفتگو انجام نشد؛ اطلاعات مالی ثبت‌شده محفوظ است.'].filter(Boolean).join(' ');});
+  } catch(e) { if(state.token===token){aiMsg.text=e.message||'بررسی پیام انجام نشد؛ دوباره امتحان کنید.';aiMsg.thinking=false;} }
+  finally { if(state.token===token){busy=false;if($('#send'))$('#send').disabled=false;drawThread();refreshAgentSide();} }
 }
+function pendingDraftCards() { return ui.chat.flatMap(m=>m.cards||[]).filter(c=>c.type==='expense'&&!c.saved&&!c.dropped); }
+const draftId = ()=>'draft-'+(globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2));
 
 // Turn the plan into cards, inside the role's permissions.
 function act(plan, msg, att, text) {
   const intent = plan.intent, deniedText = 'این کار در دسترسی نقش ' + ROLE_NAME[role()] + ' نیست.';
   msg.text = plan.reply || '';
-  if (plan.note) msg.note = plan.note;
+  const questions = Array.isArray(plan.questions) ? [...new Set(plan.questions.filter(q => typeof q === 'string' && q.trim()))] : [];
+  msg.note = [msg.note,plan.note,...questions].filter(Boolean).join(' ');
+  if (plan.actions?.length) { if(!can('expense')){msg.text=deniedText;return;} msg.cards=plan.actions.map(proposal=>({type:'action',proposal}));return; }
   const need = { expense: 'expense', cover: 'cover', charge: 'charge', review: 'review', settings: 'settings', members: 'members' }[intent];
   if (need && !can(need)) { msg.text = deniedText; return; }
   if (intent === 'expense' || (att.length && can('expense'))) {
     const exps = plan.expenses?.length ? plan.expenses : [{ amount: null, date: todayJ(), description: '', method: '', categoryId: '', confidence: 0, images: [] }];
     const used = new Set();
-    msg.cards = exps.map(e => {
-      let mine = att.filter((a, i) => e.images?.includes(i)); mine.forEach(a => used.add(a));
-      if (exps.length === 1) mine = att;
-      return { type: 'expense', fid: can('allFunds') ? activeFundId() : null, draft: { amount: e.amount || 0, date: e.date || todayJ(), description: e.description || '', method: e.method || '', categoryId: e.categoryId || '', vendor: e.vendor, invoiceNo: e.invoiceNo, att: mine.filter(a => a.uploaded), ai: { confidence: e.confidence, source: e.amountSource, amountMismatch: e.amountMismatch, by: aiReady() ? 'claude' : 'rules' } } };
-    });
+    msg.cards = [];
+    for (const e of exps) {
+      let mine=att.filter((a,i)=>e.images?.includes(i)); if(exps.length===1)mine=att;
+      const existing = e.draftId ? pendingDraftCards().find(c=>c.draftId===e.draftId) : null;
+      const d = { amount:e.amount||0,date:e.date||todayJ(),description:e.description||'',method:e.method||'',categoryId:e.categoryId||'',paymentSource:e.paymentSource||'petty_cash',vendor:e.vendor,invoiceNo:e.invoiceNo,
+        att:mine.filter(a=>a.uploaded),ai:{confidence:e.confidence,source:e.amountSource,amountMismatch:e.amountMismatch,by:plan.provider||'rules'} };
+      if(existing){d.vendor=e.vendor||existing.draft.vendor;d.invoiceNo=e.invoiceNo||existing.draft.invoiceNo;d.ai=e.confidence?d.ai:existing.draft.ai;d.att=[...existing.draft.att,...d.att.filter(a=>!existing.draft.att.some(x=>x.id===a.id))];existing.draft=d;msg.note=[msg.note,'پیش‌نویس قبلی تکمیل شد؛ برای ثبت، همان کارت را تأیید کنید.'].filter(Boolean).join(' ');}
+      else msg.cards.push({type:'expense',draftId:draftId(),fid:can('allFunds')?activeFundId():null,draft:d});
+    }
     if (!msg.text) msg.text = exps.length > 1 ? `${exps.length.toLocaleString('fa-IR')} هزینه پیدا کردم؛ هر کدام را بررسی و تأیید کن.` : 'پیش‌نویس آماده است؛ بررسی کن و تأیید بزن.';
-    if (plan.questions?.length) msg.note = [msg.note, plan.questions.join(' ')].filter(Boolean).join(' ');
     return;
   }
   if (intent === 'balance') { msg.cards = [{ type: 'balance' }]; msg.text ||= 'وضعیت تنخواه:'; return; }
   if (intent === 'cover') { msg.cards = [coverCardFor(plan.range)]; msg.text ||= 'هزینه‌های آماده در این بازه:'; return; }
   if (intent === 'charge') {
     const who = findCustodianIn(text) || (plan.charge?.custodian ? findCustodianIn(plan.charge.custodian) : null);
-    msg.cards = [{ type: 'charge', fid: who?.id || activeFundId(), amount: plan.charge?.amount || parseAmount(text) || 0, named: Boolean(who) }];
-    if (plan.questions?.length) msg.note = plan.questions.join(' ');
+    const pending = plan.charge?.draftId ? ui.chat.flatMap(m=>m.cards||[]).find(c=>c.type==='charge'&&!c.done&&c.draftId===plan.charge.draftId) : null;
+    if(pending){pending.amount=plan.charge.amount||0;if(who)pending.fid=who.id;msg.cards=[];msg.note=[msg.note,'کارت شارژ قبلی تکمیل شد؛ مبلغ و تنخواه‌دار را بررسی و تأیید کنید.'].filter(Boolean).join(' ');}
+    else msg.cards = [{ type: 'charge', draftId:draftId(),sourceText:text,fid: who?.id || activeFundId(), amount: plan.charge?.amount || 0, named: Boolean(who) }];
     msg.text = who ? `شارژ تنخواه ${who.name}؛ مبلغ را بررسی و ثبت کن.` : 'تنخواه‌دار را انتخاب و مبلغ را بررسی کن.'; return;
   }
   if (intent === 'issues') { msg.cards = [{ type: 'issues' }]; msg.text ||= 'موارد نیازمند اقدام:'; return; }

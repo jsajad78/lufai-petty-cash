@@ -11,7 +11,8 @@ export const DEFAULT_SETTINGS = {
   maxAgeDays: 60,                  // هزینهٔ قدیمی‌تر از این باید توضیح داشته باشد
   maxSingle: 0,                    // سقف یک قلم (۰ یعنی بدون سقف)
   pettyCode: '121503',             // معین تنخواه (نمونه؛ حسابدار تأیید کند)
-  receivableCode: '',              // معین طلب/بدهی تنخواه‌دار
+  receivableCode: '',              // معین مطالبات از تنخواه‌دار بابت هزینه ردشده
+  payableCode: '',                 // معین بدهی شرکت بابت پرداخت از جیب شخصی
   nextCoverNo: 1,
   rulesConfirmed: false,
 };
@@ -35,6 +36,9 @@ export const DEFAULT_CATEGORIES = [
   { id: 'other', name: 'سایر هزینه‌های عملیاتی', code: '611238', exempt: false, keywords: '' },
 ];
 
+export const PAYMENT_SOURCES = { petty_cash: 'از تنخواه شرکت', personal: 'از حساب شخصی' };
+export const SETTLEMENT_KINDS = { cash_return: 'برگشت وجه تنخواه به شرکت', personal_reimbursement: 'پرداخت طلب شخصی توسط شرکت', rejected_recovery: 'وصول هزینه ردشده به تنخواه' };
+
 export const METHODS = { cash: 'نقدی', card: 'کارتخوان', transfer: 'کارت به کارت/انتقال' };
 export const STATUS = {
   needs_docs: 'نیازمند مدرک', ready: 'آماده روکش', in_cover: 'در روکش', approved: 'تأیید شده',
@@ -48,13 +52,41 @@ export function money(rial, unit = 'rial') {
   return v.toLocaleString('fa-IR') + (unit === 'toman' ? ' تومان' : ' ریال');
 }
 
-// Balance of one fund. Rejected/void expenses do not consume the fund.
-export function fundBalance(charges, expenses) {
-  const charged = charges.reduce((s, c) => s + c.amount, 0);
-  const spent = expenses.filter(e => !['rejected', 'void'].includes(e.status)).reduce((s, e) => s + e.amount, 0);
-  const approved = expenses.filter(e => e.status === 'approved').reduce((s, e) => s + e.amount, 0);
-  const pending = expenses.filter(e => ['needs_docs', 'ready', 'in_cover', 'returned'].includes(e.status)).reduce((s, e) => s + e.amount, 0);
-  return { charged, spent, approved, pending, balance: charged - spent };
+// These are cash movements, not approvals. Rejecting a genuine payment does not
+// put money back in the fund. Personal spending belongs to a separate payable.
+export function sumRial(values) {
+  return values.reduce((total, value) => {
+    if (!Number.isSafeInteger(value) || !Number.isSafeInteger(total + value)) throw new Error('مبلغ خارج از محدودهٔ ریال صحیح است.');
+    return total + value;
+  }, 0);
+}
+export function fundBalance(charges, expenses, opening = null, settlements = []) {
+  const cutoff = opening?.date || '';
+  const after = row => !cutoff || row.date > cutoff;
+  const effective = row => !['void', 'deleted'].includes(row.status);
+  const cashExpenses = expenses.filter(e => effective(e) && e.paymentSource !== 'personal' && after(e));
+  const cashCharges = charges.filter(c => effective(c) && after(c));
+  const cashSettlements = settlements.filter(s => effective(s) && after(s));
+  const personal = expenses.filter(e => effective(e) && e.paymentSource === 'personal');
+  const amountOf = rows => sumRial(rows.map(e => e.amount));
+  const charged = amountOf(cashCharges), spent = amountOf(cashExpenses);
+  const approved = amountOf(cashExpenses.filter(e => e.status === 'approved'));
+  const pending = amountOf(cashExpenses.filter(e => ['needs_docs', 'ready', 'in_cover', 'returned'].includes(e.status)));
+  const rejected = amountOf(cashExpenses.filter(e => e.status === 'rejected'));
+  const recovered = amountOf(cashSettlements.filter(s => s.kind === 'rejected_recovery'));
+  const cashReturned = amountOf(cashSettlements.filter(s => s.kind === 'cash_return'));
+  const personalSpent = amountOf(personal);
+  const personalApproved = amountOf(personal.filter(e => e.status === 'approved'));
+  const personalRejected = amountOf(personal.filter(e => e.status === 'rejected'));
+  const personalPending = amountOf(personal.filter(e => ['needs_docs', 'ready', 'in_cover', 'returned'].includes(e.status)));
+  const personalReimbursed = amountOf(settlements.filter(s => effective(s) && s.kind === 'personal_reimbursement'));
+  const openingAmount = opening ? opening.amount : 0;
+  const balance = sumRial([openingAmount, charged, -spent, recovered, -cashReturned]);
+  return { charged, spent, approved, pending, balance, openingAmount, openingDate: cutoff,
+    rejected, recovered, rejectedDebt: sumRial([rejected, -recovered]), cashReturned,
+    personalSpent, personalApproved, personalPending, personalRejected, personalReimbursed,
+    personalBalance: sumRial([personalApproved, -personalReimbursed]),
+    ignoredBeforeCutoff: cutoff ? charges.filter(c => effective(c) && !after(c)).length + expenses.filter(e => effective(e) && e.paymentSource !== 'personal' && !after(e)).length : 0 };
 }
 
 // What the custodian must attach for this expense.
@@ -77,6 +109,8 @@ export function checkExpense(exp, ctx) {
   if (!exp.date) blocks.push('تاریخ هزینه مشخص نیست.');
   if (!exp.description?.trim()) blocks.push('شرح هزینه خالی است.');
   if (!category) blocks.push('سرفصل هزینه انتخاب نشده.');
+  else if (category.active === false) blocks.push('سرفصل هزینه غیرفعال است.');
+  if (exp.paymentSource && !PAYMENT_SOURCES[exp.paymentSource]) blocks.push('منبع پرداخت معتبر نیست.');
   if (!METHODS[exp.method]) blocks.push('روش پرداخت مشخص نیست.');
   if (exp.date && today && exp.date > today) blocks.push('تاریخ هزینه در آینده است.');
   if (settings.maxSingle && exp.amount > settings.maxSingle) blocks.push('مبلغ از سقف یک قلم بیشتر است.');
@@ -85,8 +119,8 @@ export function checkExpense(exp, ctx) {
   if (need.invoice && !(exp.invoices?.length)) missing.push('فاکتور');
   if (need.slip && !(exp.slips?.length)) missing.push('فیش پرداخت');
   if (exp.date && today && diffDays && diffDays(exp.date, today) > settings.maxAgeDays) warns.push(`هزینه بیش از ${settings.maxAgeDays} روز قبل است.`);
-  if (balance !== null && isInt(exp.amount) && exp.amount > balance) warns.push('مبلغ از ماندهٔ تنخواه بیشتر است؛ مازاد طلب تنخواه‌دار می‌شود.');
-  const dup = others.find(o => o.id !== exp.id && !['rejected', 'void'].includes(o.status) && o.amount === exp.amount && o.date === exp.date);
+  if (exp.paymentSource !== 'personal' && balance !== null && isInt(exp.amount) && exp.amount > balance) warns.push('مبلغ از ماندهٔ تنخواه بیشتر است؛ منبع پرداخت و مانده را بررسی کنید. پرداخت شخصی باید جدا ثبت شود.');
+  const dup = others.find(o => o.id !== exp.id && !['void', 'deleted'].includes(o.status) && o.amount === exp.amount && o.date === exp.date);
   if (dup) warns.push('هزینه‌ای با همین مبلغ و تاریخ قبلاً ثبت شده (احتمال تکرار).');
   if (exp.ai && exp.ai.confidence < 0.6) warns.push('اطمینان دستیار به سرفصل پایین است؛ حسابدار بررسی کند.');
   if (exp.ai?.amountMismatch) warns.push('مبلغ فاکتور با مبلغ اعلامی فرق دارد.');
@@ -102,27 +136,65 @@ export function checkCharge(amount, balance, settings) {
 }
 export const topUpAmount = (balance, settings) => Math.max(0, settings.ceiling - balance);
 
-// Voucher for an approved cover: debit expense headings, credit the petty fund.
-export function buildVoucher(cover, expenses, categories, settings, custodian) {
-  const byKey = new Map();
-  let rejected = 0;
+// Proposed accrual journal. Posted/accepted ERP status belongs to the backend.
+// A rejected payment from company cash becomes a receivable; personal rejection
+// creates no company liability. Missing mappings block use even if totals balance.
+export function buildVoucher(cover, expenses, categories, settings, custodian, chart = {}) {
+  const byKey = new Map(), problems = [];
+  let rejected = 0, rejectedPetty = 0, rejectedPersonal = 0, accepted = 0, pettyCredit = 0, personalCredit = 0;
+  const addLine = (code, detail, name, amount, sourceId) => {
+    const key = String(code || '') + '|' + String(detail || '');
+    const line = byKey.get(key) || { code: String(code || ''), detail: String(detail || ''), debit: 0, credit: 0, desc: name || '', n: 0, sourceIds: [] };
+    line.debit = sumRial([line.debit, amount]); line.n += 1; line.sourceIds.push(sourceId); byKey.set(key, line);
+  };
+  const seen = new Set();
   for (const e of expenses) {
+    if (!e.id || seen.has(e.id)) { problems.push('شناسهٔ هزینه تکراری یا خالی است.'); continue; }
+    seen.add(e.id);
+    if (!isInt(e.amount)) { problems.push('مبلغ هزینه ریال صحیح مثبت نیست.'); continue; }
+    if (['void', 'deleted'].includes(e.status)) { problems.push('قلم حذف‌شده یا لغوشده در روکش است.'); continue; }
     const d = cover.decisions?.[e.id];
-    if (d?.status === 'rejected') { rejected += e.amount; continue; }
+    const personal = e.paymentSource === 'personal';
+    if (d?.status === 'rejected' || (!d && e.status === 'rejected')) {
+      rejected = sumRial([rejected, e.amount]);
+      if (personal) { rejectedPersonal = sumRial([rejectedPersonal, e.amount]); continue; }
+      rejectedPetty = sumRial([rejectedPetty, e.amount]); pettyCredit = sumRial([pettyCredit, e.amount]);
+      addLine(settings.receivableCode, custodian?.detailCode, 'مطالبات از تنخواه‌دار بابت هزینه ردشده', e.amount, e.id);
+      if (!settings.receivableCode) problems.push('معین مطالبات از تنخواه‌دار برای هزینهٔ ردشده تعریف نشده.');
+      continue;
+    }
     const cat = categories.find(c => c.id === (d?.categoryId || e.categoryId));
-    const key = (cat?.code || '') + '|' + (cat?.detail || '');
-    const line = byKey.get(key) || { code: cat?.code || '', detail: cat?.detail || '', debit: 0, credit: 0, desc: cat?.name || '' , n: 0 };
-    line.debit += e.amount; line.n += 1; byKey.set(key, line);
+    if (!cat || cat.active === false) problems.push('سرفصل بعضی اقلام انتخاب نشده یا غیرفعال است.');
+    const code = d?.accountCode || e.accountCode || cat?.code || '';
+    const detail = d?.detailCode ?? e.detailCode ?? cat?.detail ?? '';
+    addLine(code, detail, cat?.name || 'هزینه', e.amount, e.id);
+    accepted = sumRial([accepted, e.amount]);
+    if (personal) personalCredit = sumRial([personalCredit, e.amount]);
+    else pettyCredit = sumRial([pettyCredit, e.amount]);
   }
   const lines = [...byKey.values()].map(l => ({ ...l, desc: `${l.desc} — ${l.n} قلم روکش ${cover.no}` }));
-  const total = lines.reduce((s, l) => s + l.debit, 0);
-  lines.push({ code: settings.pettyCode, detail: custodian?.detailCode || '', debit: 0, credit: total, desc: `تسویه روکش ${cover.no} تنخواه ${custodian?.name || ''}` });
-  const debit = lines.reduce((s, l) => s + l.debit, 0), credit = lines.reduce((s, l) => s + l.credit, 0);
-  const problems = [];
+  if (pettyCredit) lines.push({ code: String(settings.pettyCode || ''), detail: String(custodian?.detailCode || ''), debit: 0, credit: pettyCredit, desc: `تسویه روکش ${cover.no} تنخواه ${custodian?.name || ''}` });
+  if (personalCredit) {
+    lines.push({ code: String(settings.payableCode || ''), detail: String(custodian?.detailCode || ''), debit: 0, credit: personalCredit, desc: `بدهی شرکت بابت پرداخت شخصی؛ روکش ${cover.no}؛ ${custodian?.name || ''}` });
+    if (!settings.payableCode) problems.push('معین بدهی شرکت بابت پرداخت شخصی تعریف نشده.');
+  }
+  const debit = sumRial(lines.map(l => l.debit)), credit = sumRial(lines.map(l => l.credit));
   if (debit !== credit) problems.push('سند تراز نیست.');
-  if (lines.some(l => !l.code)) problems.push('کد معین بعضی اقلام خالی است.');
-  if (!custodian?.detailCode) problems.push('تفصیلی تنخواه‌دار تعریف نشده.');
-  return { lines, total, rejected, balanced: debit === credit, problems };
+  if (lines.some(l => !/^\d{3,20}$/.test(l.code))) problems.push('کد معین بعضی اقلام خالی یا نامعتبر است.');
+  if (lines.length && !custodian?.detailCode) problems.push('تفصیلی تنخواه‌دار تعریف نشده.');
+  if (lines.some(l => l.detail && !/^\d{1,20}$/.test(l.detail))) problems.push('کد تفصیلی بعضی اقلام نامعتبر است.');
+  if (chart.accounts?.length) {
+    const codes = new Set(chart.accounts.map(a => String(a.code)));
+    if (lines.some(l => !codes.has(l.code))) problems.push('کد معین سند در کدینگ تأییدشده وجود ندارد.');
+  }
+  if (chart.details?.length) {
+    const codes = new Set(chart.details.map(a => String(a.code)));
+    if (lines.some(l => l.detail && !codes.has(l.detail))) problems.push('کد تفصیلی سند در فهرست تأییدشده وجود ندارد.');
+  }
+  const uniqueProblems = [...new Set(problems)];
+  return { lines, total: accepted, journalTotal: debit, debit, credit, rejected, rejectedPetty, rejectedPersonal,
+    pettyCredit, personalCredit, balanced: debit === credit, valid: debit === credit && uniqueProblems.length === 0,
+    problems: uniqueProblems };
 }
 
 // Parse a Persian/English amount phrase with an explicit unit into rial.
@@ -135,6 +207,7 @@ const SC = { هزار: 1e3, میلیون: 1e6, میلیارد: 1e9, تومن: 0 
 export function normalizeDigits(s) { return String(s ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[يى]/g, 'ی').replace(/ك/g, 'ک'); }
 export function parseAmount(text) {
   const s = normalizeDigits(text).replace(/‌/g, ' ').replace(/[٬,]/g, '');
+  if ((s.match(/تومان|تومن|ریال/g) || []).length !== 1 || /-\s*\d/.test(s) || /نیم|نصف/.test(s)) return null;
   const m = s.match(/((?:\d+(?:\.\d+)?|[؀-ۿ]+)(?:\s+(?:و\s+)?(?:\d+(?:\.\d+)?|[؀-ۿ]+))*)\s*(تومان|تومن|ریال)/);
   if (!m) return null;
   const unit = m[2] === 'ریال' ? 1 : 10;
@@ -146,6 +219,9 @@ export function parseAmount(text) {
     else if (SC[t]) { total += (part || 1) * SC[t]; part = 0; used = true; }
     else { total = 0; part = 0; used = false; }
   }
-  const v = Math.round((total + part) * unit);
+  const amount = total + part;
+  // Small colloquial '50 toman' often means 50 thousand: ask, do not guess.
+  if (unit === 10 && amount < 1000 && !toks.some(t => SC[t])) return null;
+  const v = amount * unit;
   return used && isInt(v) ? v : null;
 }

@@ -33,11 +33,15 @@ function d2j(jdn) {
 const pad = n => String(n).padStart(2, '0');
 export const fmt = ([y, m, d]) => `${y}/${pad(m)}/${pad(d)}`;
 export function toJalali(date = new Date()) { return fmt(d2j(g2d(date.getFullYear(), date.getMonth() + 1, date.getDate()))); }
-export function todayJ() { return toJalali(new Date()); }
+export function todayJ(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Tehran', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(now);
+  const value = kind => Number(parts.find(p => p.type === kind).value);
+  return fmt(d2j(g2d(value('year'), value('month'), value('day'))));
+}
 export function isLeap(jy) { return jalCal(jy).leap === 0; }
 export function monthDays(jy, jm) { return jm <= 6 ? 31 : jm <= 11 ? 30 : isLeap(jy) ? 30 : 29; }
 export function parseJ(text) {
-  const m = String(text ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).match(/^(1[34]\d{2})[/-](\d{1,2})[/-](\d{1,2})$/);
+  const m = String(text ?? '').trim().replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).match(/^(1[34]\d{2})[/-](\d{1,2})[/-](\d{1,2})$/);
   if (!m) return null;
   const y = +m[1], mo = +m[2], d = +m[3];
   if (mo < 1 || mo > 12 || d < 1 || d > monthDays(y, mo)) return null;

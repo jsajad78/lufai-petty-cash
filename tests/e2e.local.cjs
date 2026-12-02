@@ -13,7 +13,7 @@ const BASE = process.env.BASE || 'http://localhost:8080';
 
   await p.goto(BASE); await p.waitForTimeout(500); await shot('01-login');
   await login('admin', 'wrong'); console.log('wrong pw msg:', await p.textContent('#le'));
-  await login('admin', 'admin'); await shot('02-forced-change'); await change('admin', 'Admin-12345'); await shot('03-admin-home'); await logout();
+  const adminP = await pw('admin'); await login('admin', adminP); await shot('02-forced-change'); await change(adminP, 'Admin-12345'); await shot('03-admin-home'); await logout();
 
   const accP = await pw('bagherzadeh'); await login('bagherzadeh', accP); await change(accP, 'Bagher-12345');
   await p.click('.nav-i[data-v=settings]'); await p.waitForTimeout(300); await shot('04-settings'); await p.click('#confR'); await p.waitForTimeout(600);
@@ -22,13 +22,14 @@ const BASE = process.env.BASE || 'http://localhost:8080';
 
   const yP = await pw('yousefi'); await login('yousefi', yP); await change(yP, 'Yousefi-12345');
   await send('امروز نان ۸۰۰٬۰۰۰ ریال نقدی خریدم'); await shot('06-bread'); await p.click('[data-act=save]'); await p.waitForTimeout(700);
-  await p.setInputFiles('#files', ['/tmp/inv.png', '/tmp/slip.png']); await p.fill('#msg', 'کارتریج خریدم'); await p.click('#send'); await p.waitForTimeout(1500); await shot('07-image');
+  const pixel=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6zYQAAAAASUVORK5CYII=','base64'); await p.setInputFiles('#files', [{name:'invoice.png',mimeType:'image/png',buffer:pixel},{name:'slip.png',mimeType:'image/png',buffer:pixel}]); await p.fill('#msg', 'کارتریج خریدم'); await p.click('#send'); await p.waitForTimeout(1500); await shot('07-image');
   await p.click('[data-act=save]'); await p.waitForTimeout(800);
   await p.click('.nav-i[data-v=covers]'); await p.waitForTimeout(300); await p.click('#newCover'); await p.waitForTimeout(500); await shot('08-cover');
   await p.click('[data-act=cover]'); await p.waitForTimeout(800); await shot('09-cover-sent'); await logout();
 
   await login('bagherzadeh', 'Bagher-12345'); await p.click('.nav-i[data-v=covers]'); await p.waitForTimeout(300); await p.click('[data-cover]'); await p.waitForTimeout(500); await shot('10-review');
   await p.click('#ok'); await p.waitForTimeout(300); await p.click('#modal [data-x="1"]'); await p.waitForTimeout(900); await shot('11-approved');
+  await p.fill('#vno','900001'); await p.click('#saveNo'); await p.waitForTimeout(500);
   const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 5000 }).catch(() => null), p.click('#xls')]);
   console.log('download:', dl && dl.suggestedFilename());
   await logout();

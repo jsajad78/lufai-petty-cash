@@ -1,7 +1,7 @@
 // Self-hosted front door for petty.lufai.ir.
 // - Serves the one-file page (server/public/index.html, built by `npm run build`) and /vendor (font, Excel library).
-// - Forwards POST /api to the Apps Script web app (doPost). Data stays in Google Sheets / Drive; the Claude key stays
-//   in Script Properties. Browsers in Iran only ever talk to this server, never to Google or cdnjs directly.
+// - Forwards POST /api to the Apps Script web app (doPost). Data stays in Google Sheets / Drive; the DeepSeek key stays
+//   in Script Properties. Page assets and app data use this front door; browser speech recognition may use its own service.
 // Env: APPS_SCRIPT_URL (required, the .../exec URL), PORT (default 8080).
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(UPSTREAM)) 
   if (!process.env.ALLOW_ANY_UPSTREAM) process.exit(1);
 }
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8' };
 const SECURITY = {
   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
   'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',

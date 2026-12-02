@@ -36,6 +36,8 @@ const norm = s => String(s || '').replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').
 export function findCustodianIn(text) {
   const t = norm(text);
   const hits = custodians().filter(m => norm(m.name).split(/\s+/).some(p => p.length >= 3 && t.includes(p)));
+  const exact = custodians().find(m => m.id === text || m.username === text || m.detailCode === text);
+  if (exact) return exact;
   return hits.length === 1 ? hits[0] : null;
 }
 export const memberName = id => state.members.find(m => m.id === id)?.name || 'نامشخص';
@@ -43,22 +45,23 @@ export function fundData(fid) {
   const expenses = state.expenses.filter(e => e.custodian === fid);
   const charges = state.charges.filter(c => c.custodian === fid);
   const covers = state.covers.filter(c => c.custodian === fid);
-  const b = fundBalance(charges, expenses);
-  const rejected = expenses.filter(e => e.status === 'rejected').reduce((s, e) => s + e.amount, 0);
-  return { expenses, charges, covers, ...b, rejected };
+  const opening = state.openings.find(e => e.custodian === fid) || null;
+  const settlements = state.settlements.filter(e => e.custodian === fid);
+  const b = fundBalance(charges, expenses, opening, settlements);
+  return { expenses, charges, covers, opening, settlements, ...b };
 }
 // All amounts are shown and entered in rial (company decision).
 export const unit = () => 'rial';
 export const fm = rial => money(rial || 0, unit());
 export const fmPlain = rial => ((unit() === 'toman' ? Math.round((rial || 0) / 10) : rial || 0)).toLocaleString('fa-IR');
-export const toRial = v => { const n = Number(String(v ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٬,\s]/g, '')); return Number.isFinite(n) && n > 0 ? Math.round(unit() === 'toman' ? n * 10 : n) : 0; };
+export const toRial = v => { const n = Number(String(v ?? '').replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٬,\s]/g, '')); const amount=unit()==='toman'?n*10:n; return Number.isSafeInteger(amount) && amount > 0 ? amount : 0; };
 export const unitLabel = () => unit() === 'toman' ? 'تومان' : 'ریال';
 export const catName = id => state.categories.find(c => c.id === id)?.name || '—';
 
 export function ruleCtx(fid, exp) {
   const fd = fundData(fid);
   const own = exp?.id ? fd.expenses.find(e => e.id === exp.id) : null;
-  const balance = fd.balance + (own && !['rejected', 'void'].includes(own.status) ? own.amount : 0);
+  const balance = fd.balance + (own && own.status !== 'void' && own.paymentSource !== 'personal' ? own.amount : 0);
   return { settings: state.settings, categories: state.categories, today: todayJ(), others: fd.expenses, balance, diffDays: diffDaysJ };
 }
 export const check = (fid, exp) => checkExpense(exp, ruleCtx(fid, exp));
@@ -75,7 +78,7 @@ export function agentCtx() {
 // Status chip
 const TONE = { needs_docs: 'warn', ready: 'ok', in_cover: 'info', approved: 'good', rejected: 'bad', returned: 'warn', void: 'mute', submitted: 'info' };
 import { STATUS } from './rules.js';
-const COVER_STATUS = { submitted: 'در انتظار بررسی', approved: 'تأیید و سند شده', returned: 'برگشت خورده' };
+const COVER_STATUS = { submitted: 'در انتظار بررسی', approved: 'تأیید شده', returned: 'برگشت خورده' };
 export const chip = s => `<span class="chip ${TONE[s] || ''}">${esc(STATUS[s] || COVER_STATUS[s] || s)}</span>`;
 
 // Toast and modal (alert/confirm are blocked inside the viewer).
