@@ -80,6 +80,8 @@ function runWrite_(u, action, payload, fn) {
   if (!/^[\w-]{8,100}$/.test(requestId)) throw new Error('شناسه درخواست معتبر نیست.');
   var id = u.username + ':' + requestId, copy = cloneData_(payload);
   delete copy.requestId;
+  // Secrets enter the idempotency digest only through the slow salted password hash.
+  if (action === 'changePassword' && copy && typeof copy === 'object') ['old', 'new'].forEach(function (k) { copy[k] = hash_(String(copy[k] || ''), id + ':' + k); });
   var digest = digest_(action + ':' + JSON.stringify(copy));
   var previous = rows_('Requests').filter(function (r) { return r.id === id; })[0];
   if (previous) {

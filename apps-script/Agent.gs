@@ -14,10 +14,13 @@ function aiErrorCode_(e) {
   return known ? known[0] : 'provider_unavailable';
 }
 function callDeepSeek_(body) {
-  var res = UrlFetchApp.fetch('https://api.deepseek.com/chat/completions', {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + PropertiesService.getScriptProperties().getProperty('DEEPSEEK_API_KEY') }, payload: JSON.stringify(body),
-  });
+  var res;
+  try {
+    res = UrlFetchApp.fetch('https://api.deepseek.com/chat/completions', {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { Authorization: 'Bearer ' + PropertiesService.getScriptProperties().getProperty('DEEPSEEK_API_KEY') }, payload: JSON.stringify(body),
+    });
+  } catch (e) { throw new Error('AI_PROVIDER_UNAVAILABLE'); } // network/timeout text never reaches the browser
   if (res.getResponseCode() !== 200) throw new Error('DEEPSEEK_HTTP_' + res.getResponseCode());
   var raw = res.getContentText(), json;
   if (!raw || raw.length > 200000) throw new Error('AI_INVALID_RESPONSE');
@@ -247,6 +250,21 @@ function validateAgentPlan_(u, raw, images, seenIds, drafts, pendingCharge) {
   p.questions = p.questions.filter(function (q, i, a) { return a.indexOf(q) === i; }).slice(0, 3);
   return p;
 }
+// «۵۰ تومن» may mean 50 thousand or 50 million Toman; a model scale guess must not become a card amount.
+function ambiguousToman_(text) { return /(^|[^\d.,٬])\d{1,4}\s*(تومن|تومان)/.test(normalizeDigits(text).replace(/\u200c/g, ' ')); }
+function clearAmbiguousAmounts_(plan, text) {
+  if (!ambiguousToman_(text)) return plan;
+  var cleared = false;
+  plan.expenses.forEach(function (e) { if (!e.images.length && e.amount_rial !== null) { e.amount_rial = null; cleared = true; } });
+  if (plan.charge && plan.charge.amount_rial !== null) { plan.charge.amount_rial = null; cleared = true; }
+  plan.actions = plan.actions.filter(function (a) {
+    if (!a.changes || a.changes.amount === undefined) return true;
+    delete a.changes.amount; cleared = true; return Object.keys(a.changes).length > 0;
+  });
+  if (plan.intent === 'action' && !plan.actions.length) plan.intent = 'chat';
+  if (cleared) plan.questions = ['مبلغ و واحد دقیق را یکجا بگویید (مثلاً ۵۰ هزار تومان یا ۵۰ میلیون ریال)؛ هنوز چیزی ثبت نشده است.'].concat(plan.questions).slice(0, 3);
+  return plan;
+}
 function aiConsume_(u) {
   var lock = LockService.getScriptLock(); lock.waitLock(20000);
   try {
@@ -305,7 +323,7 @@ function agent_(u, p) {
         if (!blankRetried) { blankRetried = true; messages.push({ role: 'user', content: 'پاسخ قابل خواندن نبود. فقط JSON کامل مطابق نمونه بده.' }); continue; }
         throw new Error('AI_INVALID_RESPONSE');
       }
-      var plan = validateAgentPlan_(u, raw, images, seenIds, drafts, pendingCharge); plan.steps = steps;
+      var plan = clearAmbiguousAmounts_(validateAgentPlan_(u, raw, images, seenIds, drafts, pendingCharge), p.text); plan.steps = steps;
       if (omittedPdf) plan.note = 'PDF ذخیره شده است؛ خواندن خودکار آن در این نسخه فعال نیست. اطلاعاتش را وارد کنید یا عکس بفرستید.';
       auditAgentPlan_(u, cfg, plan, steps);
       return plan;

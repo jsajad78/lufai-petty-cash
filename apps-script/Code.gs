@@ -167,7 +167,9 @@ function login_(p) {
   var cache = CacheService.getScriptCache(), key = 'fail:' + username, fails = Number(cache.get(key) || 0);
   if (fails >= 6) throw new Error('تلاش ناموفق زیاد بود؛ ۱۰ دقیقه دیگر امتحان کنید.');
   var u = userBy_(username);
-  if (!u || !u.active || !u.hash || hash_(String(p.password || ''), u.salt) !== u.hash) {
+  // Always pay the full hash cost so unknown usernames are not distinguishable by timing.
+  var given = hash_(String(p.password || ''), u && u.salt || 'unknown-user');
+  if (!u || !u.active || !u.hash || given !== u.hash) {
     cache.put(key, String(fails + 1), 600);
     throw new Error('نام کاربری یا رمز عبور اشتباه است.');
   }
@@ -508,11 +510,12 @@ function api(action, payload, token) {
       commitImport: commitImport_, markPosted: markPosted_, saveConversation: saveConversation_ };
     var reads = { state: state_, getFile: getFile_, agent: agent_, aiHealth: aiHealth_, previewImport: previewImport_, ledger: ledger_, auditLog: auditLog_ };
     if (action === 'logout') { remove_('Sessions', 'token', token); return { ok: true }; }
-    if (writes[action]) {
+    var own = Object.prototype.hasOwnProperty;
+    if (own.call(writes, action)) {
       var out = runWrite_(u, action, payload, writes[action]);
       return { ok: true, data: out };
     }
-    if (reads[action]) {
+    if (own.call(reads, action)) {
       // Do not hold the spreadsheet write lock during an external AI request.
       if (action === 'agent' || action === 'aiHealth') { lock.releaseLock(); lock = null; }
       return { ok: true, data: reads[action](u, payload) };
@@ -520,6 +523,8 @@ function api(action, payload, token) {
     throw new Error('عملیات ناشناخته.');
   } catch (e) {
     var msg = String(e && e.message || e);
+    // Script faults (bad input shape, service exceptions) are logged, not echoed to the browser.
+    if (e && /^(TypeError|ReferenceError|RangeError|SyntaxError|InternalError)$/.test(e.name)) { console.error(action, e && e.stack || msg); msg = 'درخواست قابل پردازش نیست؛ اطلاعات ورودی را بررسی کنید.'; }
     return msg === 'AUTH' ? { ok: false, auth: true, error: 'نشست منقضی شده؛ دوباره وارد شوید.' } : { ok: false, pending: uncertainWrite_, error: uncertainWrite_ ? 'پاسخ ثبت کامل نشد؛ همان درخواست را دوباره بفرستید تا بدون ثبت تکراری بازیابی شود.' : msg };
   } finally { stagedWrites_ = null; if (lock) lock.releaseLock(); }
 }
@@ -530,5 +535,6 @@ function doGet() {
 // Optional JSON API for a frontend hosted elsewhere: POST text/plain {"action","payload","token"}.
 function doPost(e) {
   var req = {}; try { req = JSON.parse(e.postData.contents); } catch (err) { }
+  if (!req || typeof req !== 'object' || Array.isArray(req)) req = {};
   return ContentService.createTextOutput(JSON.stringify(api(req.action, req.payload, req.token))).setMimeType(ContentService.MimeType.JSON);
 }
